@@ -763,7 +763,7 @@ body.is-masonry-sorting, body.is-masonry-sorting * { cursor: grabbing !important
   .button-row > .grow-form > input { flex: 1 1 140px; min-width: 0; }
   .upstream-header-actions { flex-wrap: wrap; }
   .upstream-header-actions > form { flex: 1 1 155px; min-width: 0; }
-  .upstream-header-actions [data-upstream-config-refresh] > .button { width: 100%; min-width: 0; }
+  .upstream-header-actions > form > .button { width: 100%; min-width: 0; }
   .section-head > .button, .section-head > form, .section-head > .button-row { flex: 1 1 100%; width: 100%; margin-left: 0; }
   .section-head > form > .button { width: 100%; }
   .section-head > .registration-toggle > .button { flex: 1 1 auto; width: auto; min-width: 0; }

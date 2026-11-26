@@ -535,8 +535,8 @@ func TestRegistrationLoginApprovalAndOneTimeKey(t *testing.T) {
 		t.Fatalf("admin navigation still links legacy system pages: %s", adminSystemPage)
 	}
 	upstreamsPage := getBody(t, adminClient, portal.URL+"/admin/upstreams", http.StatusOK)
-	if !strings.Contains(upstreamsPage, "/admin/upstreams/refresh") || strings.Contains(upstreamsPage, "data-quota-refresh-form") || strings.Contains(upstreamsPage, "quota-refresh-status") {
-		t.Fatal("upstream configuration refresh should be the shared refresh entry")
+	if !strings.Contains(upstreamsPage, "/admin/upstreams/refresh") || !strings.Contains(upstreamsPage, "data-upstream-quota-refresh") {
+		t.Fatal("upstream configuration and quota refresh controls must both be available")
 	}
 	if !strings.Contains(upstreamsPage, "Codex 凭证") || !strings.Contains(upstreamsPage, "upstream@example.com") || !strings.Contains(upstreamsPage, "已启用") {
 		t.Fatalf("admin upstream account page missing state: %s", upstreamsPage)

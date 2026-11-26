@@ -553,12 +553,17 @@ type UpstreamAccountQuotaView struct {
 }
 
 type AdminUpstreamsView struct {
-	HideChannel   bool
-	AGYConfigured bool
-	AGY           agy.Settings
-	AGYError      string
-	AGYAccount    UpstreamAccountView
-	AGYLoggedIn   bool
+	QuotaRefreshLabel    string
+	QuotaRefreshMessage  string
+	QuotaRefreshRunning  bool
+	QuotaRefreshDisabled bool
+	QuotaRefreshNext     int64
+	HideChannel          bool
+	AGYConfigured        bool
+	AGY                  agy.Settings
+	AGYError             string
+	AGYAccount           UpstreamAccountView
+	AGYLoggedIn          bool
 	LayoutView
 	ClientModels                  ClientModelsView
 	Channel                       string

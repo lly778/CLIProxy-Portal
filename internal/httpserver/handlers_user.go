@@ -275,7 +275,7 @@ func (s *Server) quotaRefresh(w http.ResponseWriter, r *http.Request) {
 		next = "/dashboard"
 	}
 	var channels []string
-	if next == "/admin/upstreams" {
+	if next == "/admin/upstreams" && r.PostForm.Has("channel") {
 		channel, ok := s.upstreamChannel(w, r)
 		if !ok {
 			return
@@ -286,6 +286,10 @@ func (s *Server) quotaRefresh(w http.ResponseWriter, r *http.Request) {
 	message := status.Message
 	if err != nil {
 		message = err.Error()
+	}
+	if strings.Contains(r.Header.Get("Accept"), "application/json") {
+		clientConfigJSON(w, http.StatusOK, map[string]any{"running": status.Running, "message": message})
+		return
 	}
 	if len(channels) > 0 {
 		http.Redirect(w, r, upstreamRedirectURL(channels[0], "quota_msg", message), http.StatusSeeOther)

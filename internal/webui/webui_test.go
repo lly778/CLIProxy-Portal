@@ -1280,7 +1280,7 @@ func TestUpstreamPageShowsAllChannelsAndOneSharedEditor(t *testing.T) {
 			t.Fatalf("missing current upstream UI: %s", value)
 		}
 	}
-	for _, value := range []string{"Codex-disabled", "Antigravity-disabled", "切换渠道", "刷新额度"} {
+	for _, value := range []string{"Codex-disabled", "Antigravity-disabled", "切换渠道"} {
 		if strings.Contains(html, value) {
 			t.Fatalf("obsolete or disabled content remains: %s", value)
 		}

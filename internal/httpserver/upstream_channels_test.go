@@ -133,7 +133,7 @@ func TestAdminUpstreamChannelFormsAndIsolation(t *testing.T) {
 			t.Fatalf("stacked upstream page missing %s", value)
 		}
 	}
-	if strings.Contains(page, "切换渠道") || strings.Contains(page, "刷新额度") {
+	if strings.Contains(page, "切换渠道") || !strings.Contains(page, "data-upstream-quota-refresh") {
 		t.Fatal("obsolete channel/refresh controls remain")
 	}
 	csrf = extract(t, page, `name="csrf_token" value="([^"]+)"`)

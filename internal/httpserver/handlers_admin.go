@@ -740,6 +740,23 @@ func (s *Server) adminUpstreams(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v.CompatibleModelPanels = s.compatibleModelPanels(r)
+	refresh := s.Keys.QuotaRefreshStatus()
+	v.QuotaRefreshLabel = "刷新额度"
+	v.QuotaRefreshMessage = refresh.Message
+	v.QuotaRefreshRunning = refresh.Running
+	if refresh.Running {
+		v.QuotaRefreshDisabled = true
+		v.QuotaRefreshLabel = "正在刷新…"
+	} else if s.Keys.Now().Before(refresh.NextAllowedAt) {
+		v.QuotaRefreshDisabled = true
+		v.QuotaRefreshLabel = "稍后可刷新"
+	}
+	if !refresh.NextAllowedAt.IsZero() {
+		v.QuotaRefreshNext = refresh.NextAllowedAt.UnixMilli()
+	}
+	if message := r.URL.Query().Get("quota_msg"); message != "" {
+		v.QuotaRefreshMessage = message
+	}
 	_ = s.UI.Render(w, webui.PageAdminUpstreams, v)
 }
 
