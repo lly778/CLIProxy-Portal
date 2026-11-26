@@ -555,6 +555,7 @@ type UpstreamAccountQuotaView struct {
 type AdminUpstreamsView struct {
 	QuotaRefreshLabel    string
 	QuotaRefreshMessage  string
+	QuotaRefreshKind     string
 	QuotaRefreshRunning  bool
 	QuotaRefreshDisabled bool
 	QuotaRefreshNext     int64

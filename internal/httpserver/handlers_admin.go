@@ -744,6 +744,12 @@ func (s *Server) adminUpstreams(w http.ResponseWriter, r *http.Request) {
 	v.QuotaRefreshLabel = "刷新额度"
 	v.QuotaRefreshMessage = refresh.Message
 	v.QuotaRefreshRunning = refresh.Running
+	if !refresh.Running && refresh.Message != "" {
+		v.QuotaRefreshKind = "success"
+		if refresh.Failed > 0 || refresh.Succeeded == 0 {
+			v.QuotaRefreshKind = "warning"
+		}
+	}
 	if refresh.Running {
 		v.QuotaRefreshDisabled = true
 		v.QuotaRefreshLabel = "正在刷新…"

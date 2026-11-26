@@ -1,7 +1,7 @@
 {{define "content"}}
 <div>
 <div class="page-head upstream-page-head"><div><span class="eyebrow">管理中心</span><h1>上游管理</h1><p class="muted">管理上游凭证、模型启停及用户侧别名。已在 CPA 配置的第三方模型可一起设置。</p></div><div class="filter-inline upstream-header-actions"><form method="post" action="/admin/upstreams/refresh" class="inline-form" data-upstream-config-refresh><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="channel" value="{{.Channel}}"><button class="button secondary" type="submit">刷新配置</button></form><form method="post" action="/quota/refresh" class="inline-form" data-upstream-quota-refresh data-refresh-running="{{.QuotaRefreshRunning}}" data-refresh-next="{{.QuotaRefreshNext}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="next" value="/admin/upstreams"><button class="button secondary" type="submit" {{if .QuotaRefreshDisabled}}disabled{{end}}>{{.QuotaRefreshLabel}}</button></form></div></div>
-<p class="muted small" role="status" aria-live="polite" data-upstream-quota-refresh-status {{if not .QuotaRefreshMessage}}hidden{{end}}>{{.QuotaRefreshMessage}}</p>
+<div class="alert {{.QuotaRefreshKind}}" role="status" aria-live="polite" data-upstream-quota-refresh-status data-refresh-kind="{{.QuotaRefreshKind}}" {{if not .QuotaRefreshMessage}}hidden{{end}}>{{.QuotaRefreshMessage}}</div>
 <script src="/static/upstream-quota-refresh.js?v={{assetVersion "upstream-quota-refresh.js"}}" defer></script>
 {{if .ChannelPanels}}{{range .ChannelPanels}}
 {{if and (ne .Channel "agy") (not .HideChannel)}}<div class="section-gap">{{template "upstream-credentials" .}}</div>{{end}}

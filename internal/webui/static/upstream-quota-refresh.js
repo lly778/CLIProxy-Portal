@@ -12,6 +12,7 @@
   }
   var pageURL = pageAddress();
   var timer;
+  var messageTimer;
   var polling = false;
   var status = document.querySelector("[data-upstream-quota-refresh-status]");
 
@@ -19,9 +20,17 @@
     return document.contains(form) && pageAddress() === pageURL;
   }
 
-  function message(text) {
+  function message(text, kind) {
+    window.clearTimeout(messageTimer);
     status.textContent = text;
     status.hidden = !text;
+    status.className = "alert" + (kind ? " " + kind : "");
+    if (text && kind === "success") {
+      messageTimer = window.setTimeout(function () {
+        status.hidden = true;
+        status.textContent = "";
+      }, 4000);
+    }
   }
 
   function scheduleButton() {
@@ -58,7 +67,7 @@
         form.replaceWith(replacement);
         form = replacement;
         var nextStatus = page.querySelector("[data-upstream-quota-refresh-status]");
-        message(nextStatus ? nextStatus.textContent : "");
+        message(nextStatus ? nextStatus.textContent : "", nextStatus && nextStatus.getAttribute("data-refresh-kind"));
         if (form.getAttribute("data-refresh-running") === "true") {
           if (attempt >= 180) throw new Error("refresh timed out");
           timer = window.setTimeout(function () { poll(attempt + 1, 0); }, 1000);
@@ -73,7 +82,7 @@
           return;
         }
         polling = false;
-        message("无法读取刷新结果，请稍后重试");
+        message("无法读取刷新结果，请稍后重试", "danger");
         var button = form.querySelector("button");
         button.disabled = false;
         button.textContent = "刷新额度";
@@ -105,10 +114,11 @@
       polling = false;
       button.disabled = false;
       button.textContent = "刷新额度";
-      message("额度刷新请求失败，请重试");
+      message("额度刷新请求失败，请重试", "danger");
     });
   });
 
+  message(status.textContent, status.getAttribute("data-refresh-kind"));
   if (form.getAttribute("data-refresh-running") === "true") {
     polling = true;
     poll(0, 0);
