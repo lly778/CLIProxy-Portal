@@ -53,6 +53,10 @@ func publicFailureMessage(code string) string {
 		return local.message
 	}
 	switch code {
+	case "compaction_failed":
+		return "历史摘要压缩失败：摘要为空、未正常完成或合计超过 160 KiB 输入上限；原历史未被替换"
+	case "compaction_tool_denied":
+		return "历史摘要过程中模型尝试调用工具，压缩已中止，原历史未被替换"
 	case "session_busy":
 		return "原 AGY 会话仍在处理上一笔请求，请等待完成后再提交新消息"
 	case "compaction_session_unavailable":

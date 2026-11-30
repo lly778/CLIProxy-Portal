@@ -74,6 +74,8 @@ var agyFailureDisplayMessages = map[string]string{
 	"ambiguous_tool_search":          "Client and server tool discovery cannot be mixed in the same request.",
 	"session_busy":                   "Session is busy with the previous request. Wait for it to finish before sending another message.",
 	"compaction_session_unavailable": "The original session is unavailable for compaction. Resume the task first.",
+	"compaction_failed":              "History compaction failed: the summary was empty, incomplete or exceeded the combined 160 KiB input limit. The original history was retained.",
+	"compaction_tool_denied":         "The model attempted to call a tool while summarizing history. The original history was retained.",
 	"compaction_history_changed":     "Compaction history does not match the original session. Use the latest history and tool results.",
 	"compaction_tools_pending":       "Tool results are still being delivered. Wait before compacting.",
 	"compaction_turn_running":        "The original turn is still running. Wait before compacting.",
