@@ -1,6 +1,8 @@
 package agy
 
 import (
+	"encoding/json"
+	"io"
 	"maps"
 	"strconv"
 	"strings"
@@ -27,9 +29,16 @@ func routingFingerprints(items []map[string]any) []string {
 			continue
 		}
 		v := item
-		if id := stringField(item, "call_id"); id != "" {
+		id := stringField(item, "call_id")
+		arguments := historyFunctionArguments(item)
+		if id != "" || arguments != nil {
 			v = maps.Clone(item)
-			v["call_id"] = alias(id)
+			if id != "" {
+				v["call_id"] = alias(id)
+			}
+			if arguments != nil {
+				v["arguments"] = arguments
+			}
 		}
 		out = append(out, itemFingerprint(v))
 	}
@@ -208,6 +217,68 @@ func retainedSearchRecord(item map[string]any) bool {
 	return ok && (action["type"] == "search" || action["type"] == "open_page")
 }
 
+// Decode function arguments for history equivalence only. Reject duplicate
+// keys so an ambiguous object cannot match by silently dropping a value.
+func historyFunctionArguments(item map[string]any) map[string]any {
+	if item["type"] != "function_call" {
+		return nil
+	}
+	raw, ok := item["arguments"].(string)
+	if !ok || len(raw) > MaxText {
+		return nil
+	}
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	value, valid := historyJSONValue(decoder)
+	arguments, object := value.(map[string]any)
+	if !valid || !object || decoder.Decode(new(any)) != io.EOF {
+		return nil
+	}
+	return arguments
+}
+
+func historyJSONValue(decoder *json.Decoder) (any, bool) {
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, false
+	}
+	switch token {
+	case json.Delim('{'):
+		object := map[string]any{}
+		for decoder.More() {
+			key, err := decoder.Token()
+			name, ok := key.(string)
+			if err != nil || !ok {
+				return nil, false
+			}
+			if _, duplicate := object[name]; duplicate {
+				return nil, false
+			}
+			value, valid := historyJSONValue(decoder)
+			if !valid {
+				return nil, false
+			}
+			object[name] = value
+		}
+		close, err := decoder.Token()
+		return object, err == nil && close == json.Delim('}')
+	case json.Delim('['):
+		array := []any{}
+		for decoder.More() {
+			value, valid := historyJSONValue(decoder)
+			if !valid {
+				return nil, false
+			}
+			array = append(array, value)
+		}
+		close, err := decoder.Token()
+		return array, err == nil && close == json.Delim(']')
+	default:
+		_, delimiter := token.(json.Delim)
+		return token, !delimiter
+	}
+}
+
 func alignExactToolIDs(s *session, items []map[string]any) ([]map[string]any, bool) {
 	if len(s.items) == 0 || len(items) < len(s.items) {
 		return items, false
@@ -242,7 +313,17 @@ func alignExactToolIDs(s *session, items []map[string]any) ([]map[string]any, bo
 		return items, false
 	}
 	next := copyItems(items)
-	for _, v := range next {
+	for i, v := range next {
+		if i < len(s.items) && v["type"] == "function_call" {
+			old := s.items[i]
+			if raw, ok := old["arguments"].(string); ok && v["arguments"] != raw {
+				oldArgs, currentArgs := historyFunctionArguments(old), historyFunctionArguments(v)
+				if oldArgs != nil && currentArgs != nil && jsonValueEqual(oldArgs, currentArgs) {
+					// Keep the original wire item and its existing history and receipt hashes.
+					v["arguments"] = raw
+				}
+			}
+		}
 		if id := stringField(v, "call_id"); mapping[id] != "" {
 			v["call_id"] = mapping[id]
 		}
