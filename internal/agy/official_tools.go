@@ -18,6 +18,8 @@ import (
 
 const officialToolsVersion = 2
 
+const officialPolicyRequestLimit = 64 << 10
+
 const officialAgentDefinition = `---
 name: portal-bridge
 description: Client tool bridge with official Google web search and image generation
@@ -61,8 +63,17 @@ func officialHooks() (string, error) {
 // It never prints credentials or the prompt, and never executes a command.
 func RunOfficialToolPolicy(input io.Reader, output io.Writer) error {
 	deny := map[string]string{"decision": "deny", "reason": "Official tool policy could not validate this session."}
-	body, err := io.ReadAll(io.LimitReader(input, 64<<10+1))
-	if err != nil || len(body) > 64<<10 || !json.Valid(body) {
+	// The CLI includes lastUserInput in the hook envelope. Read it within the
+	// AGY body limit, then send only the fields needed by the policy endpoint.
+	body, err := io.ReadAll(io.LimitReader(input, MaxBody+1))
+	var policy officialPolicyRequest
+	if err != nil || len(body) > MaxBody || json.Unmarshal(body, &policy) != nil {
+		return json.NewEncoder(output).Encode(deny)
+	}
+	var payload bytes.Buffer
+	encoder := json.NewEncoder(&payload)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(policy); err != nil || payload.Len() > officialPolicyRequestLimit {
 		return json.NewEncoder(output).Encode(deny)
 	}
 	secretPath := os.Getenv("PORTAL_AGY_SECRET_FILE")
@@ -75,7 +86,7 @@ func RunOfficialToolPolicy(input io.Reader, output io.Writer) error {
 	}
 	ctx, done := context.WithTimeout(context.Background(), 3*time.Second)
 	defer done()
-	r, err := http.NewRequestWithContext(ctx, "POST", "http://"+embeddedAddress+"/internal/official-tool-policy", bytes.NewReader(body))
+	r, err := http.NewRequestWithContext(ctx, "POST", "http://"+embeddedAddress+"/internal/official-tool-policy", &payload)
 	if err != nil {
 		return json.NewEncoder(output).Encode(deny)
 	}
@@ -163,7 +174,7 @@ func validImageStem(name string) bool {
 func (m *Manager) officialPolicyHTTP(w http.ResponseWriter, r *http.Request) {
 	decision := map[string]string{"decision": "deny", "reason": "This official tool is not allowed for the current request. Local references must use client tools."}
 	var p officialPolicyRequest
-	if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&p) == nil && validOfficialArguments(p.Call.Name, p.Call.Args) {
+	if json.NewDecoder(io.LimitReader(r.Body, officialPolicyRequestLimit)).Decode(&p) == nil && validOfficialArguments(p.Call.Name, p.Call.Args) {
 		m.mu.Lock()
 		for _, s := range m.sessions {
 			if s.ID != p.SessionID {
