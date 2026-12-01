@@ -212,7 +212,7 @@ func (d *sessionDiskCache) routingKey(v savedSession) string {
 // Reindex existing encrypted records once, before serving requests. Only a page
 // of IDs and one decrypted payload are retained; normal requests stay indexed.
 func (d *sessionDiskCache) upgradeHistoryIndex() error {
-	const version = "late-client-result-routes-v6"
+	const version = "hosted-search-history-routes-v7"
 	var marker []byte
 	err := d.db.QueryRow(`SELECT value FROM cache_meta WHERE id=2`).Scan(&marker)
 	if err == nil && string(marker) == version {

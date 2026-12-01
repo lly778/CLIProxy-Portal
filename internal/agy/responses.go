@@ -262,8 +262,12 @@ func (m *Manager) executeResponsesHTTP(w http.ResponseWriter, r *http.Request) {
 	completeHistory := req.Previous == ""
 	if s != nil {
 		s.mu.Lock()
+		inputItems := len(req.Items)
 		req.Items, _ = alignToolIDs(s, req.Items)
 		s.mu.Unlock()
+		if len(req.Items) > inputItems {
+			trace.emit(Observation{Kind: "session", State: "history_restored", SessionID: s.ID, Reason: "omitted_hosted_search_records"})
+		}
 	}
 	if s != nil && mergeResultHistory(s, &req) {
 		completeHistory = true

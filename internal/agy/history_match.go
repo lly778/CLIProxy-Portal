@@ -3,6 +3,7 @@ package agy
 import (
 	"maps"
 	"strconv"
+	"strings"
 )
 
 // Call IDs may be renamed when a client replays a transcript. Use their
@@ -19,6 +20,12 @@ func routingFingerprints(items []map[string]any) []string {
 	}
 	out := make([]string, 0, len(items))
 	for _, item := range items {
+		// Clients may omit terminal hosted search metadata. Candidate indexes
+		// must work with either representation; acceptance still restores and
+		// checks the complete authoritative transcript below.
+		if item["type"] == "web_search_call" {
+			continue
+		}
 		v := item
 		if id := stringField(item, "call_id"); id != "" {
 			v = maps.Clone(item)
@@ -139,6 +146,69 @@ func canonicalSessionHistory(s *session) {
 // matches, including every function name, argument and result. Results alone
 // can never establish an alias or cross an owner boundary.
 func alignToolIDs(s *session, items []map[string]any) ([]map[string]any, bool) {
+	if aligned, ok := alignExactToolIDs(s, items); ok {
+		return aligned, true
+	}
+	// Restore only terminal hosted search records already retained by this
+	// owning session. Never discard a client message, call, argument or result,
+	// and never execute the restored search again. A partial match must not
+	// change the request used by the normal history-change path.
+	searches := map[string]string{}
+	for _, old := range s.items {
+		if retainedSearchRecord(old) {
+			searches[stringField(old, "id")] = itemFingerprint(old)
+		}
+	}
+	if len(searches) == 0 {
+		return items, false
+	}
+	for _, item := range items {
+		if item["type"] == "web_search_call" {
+			if fp, exists := searches[stringField(item, "id")]; exists && fp != itemFingerprint(item) {
+				return items, false
+			}
+		}
+	}
+	expanded := make([]map[string]any, 0, len(items)+len(searches))
+	j, restored := 0, false
+	for _, old := range s.items {
+		if retainedSearchRecord(old) && (j == len(items) || itemFingerprint(old) != itemFingerprint(items[j])) {
+			// A different presented search must match a later retained search;
+			// otherwise it is a real edit, not omitted transport metadata.
+			if j < len(items) && items[j]["type"] == "web_search_call" && searches[stringField(items[j], "id")] != itemFingerprint(items[j]) {
+				return items, false
+			}
+			expanded = append(expanded, old)
+			restored = true
+			continue
+		}
+		if j == len(items) {
+			return items, false
+		}
+		expanded = append(expanded, items[j])
+		j++
+	}
+	if restored {
+		expanded = append(expanded, items[j:]...)
+		if aligned, ok := alignExactToolIDs(s, expanded); ok {
+			return aligned, true
+		}
+	}
+	return items, false
+}
+
+// Limit omission compatibility to the terminal search/open-page metadata shape
+// used by the portal. Other hosted operations and unfinished searches remain
+// mandatory, as do all visible messages and client tools.
+func retainedSearchRecord(item map[string]any) bool {
+	if item["type"] != "web_search_call" || !strings.HasPrefix(stringField(item, "id"), "ws_") || (item["status"] != "completed" && item["status"] != "failed") {
+		return false
+	}
+	action, ok := item["action"].(map[string]any)
+	return ok && (action["type"] == "search" || action["type"] == "open_page")
+}
+
+func alignExactToolIDs(s *session, items []map[string]any) ([]map[string]any, bool) {
 	if len(s.items) == 0 || len(items) < len(s.items) {
 		return items, false
 	}
