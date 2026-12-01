@@ -83,13 +83,6 @@ func (k *Keys) oauthChannelPresetSnapshot(ctx context.Context, channel string) (
 }
 
 func canonicalizeOAuthPreset(snapshot *OAuthChannelPreset) {
-	if snapshot.Channel == "agy" {
-		for i := range snapshot.Aliases {
-			if !strings.HasPrefix(snapshot.Aliases[i].Alias, "agy/") {
-				snapshot.Aliases[i].Alias = "agy/" + snapshot.Aliases[i].Alias
-			}
-		}
-	}
 	sort.Slice(snapshot.Models, func(i, j int) bool {
 		return strings.ToLower(snapshot.Models[i].ID) < strings.ToLower(snapshot.Models[j].ID)
 	})

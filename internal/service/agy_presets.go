@@ -45,8 +45,8 @@ func (k *Keys) agyAliases(ctx context.Context) ([]cpamp.OAuthModelAlias, string,
 		if !r.Enabled {
 			continue
 		}
-		for _, alias := range r.AllAliases() {
-			out = append(out, cpamp.OAuthModelAlias{Name: agy.Prefix + r.ID, Alias: agy.Prefix + alias, Fork: !r.HideOriginal})
+		for _, alias := range r.AliasNames() {
+			out = append(out, cpamp.OAuthModelAlias{Name: agy.Prefix + r.ID, Alias: alias, Fork: !r.HideOriginal})
 		}
 	}
 	return out, "agy:" + strconv.FormatInt(s.Revision, 10), nil
@@ -93,6 +93,7 @@ func (k *Keys) applyAGYChannel(ctx context.Context, snapshot OAuthChannelPreset)
 		r.Enabled = m.Enabled
 		r.Alias = ""
 		r.Aliases = nil
+		r.PublicAliases = nil
 		r.HideOriginal = false
 		r.Cap = ""
 		if m.Enabled {
@@ -103,14 +104,18 @@ func (k *Keys) applyAGYChannel(ctx context.Context, snapshot OAuthChannelPreset)
 	for _, a := range snapshot.Aliases {
 		id := strings.TrimPrefix(a.Name, agy.Prefix)
 		r, ok := rules[id]
-		if !ok || !r.Enabled || !strings.HasPrefix(a.Alias, agy.Prefix) {
+		if !ok || !r.Enabled {
 			return errors.New("AGY 别名目标无效")
 		}
-		if len(r.Aliases) >= 32 {
+		if len(r.AliasNames()) >= 32 {
 			return errors.New("单个模型最多设置 32 个别名")
 		}
-		r.Aliases = append(r.Aliases, strings.TrimPrefix(a.Alias, agy.Prefix))
-		if len(r.Aliases) == 1 {
+		if strings.HasPrefix(a.Alias, agy.Prefix) {
+			r.Aliases = append(r.Aliases, strings.TrimPrefix(a.Alias, agy.Prefix))
+		} else {
+			r.PublicAliases = append(r.PublicAliases, a.Alias)
+		}
+		if len(r.AliasNames()) == 1 {
 			r.HideOriginal = !a.Fork
 		} else {
 			r.HideOriginal = r.HideOriginal && !a.Fork

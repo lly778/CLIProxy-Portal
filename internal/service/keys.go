@@ -616,7 +616,12 @@ func (k *Keys) TestModel(ctx context.Context, userID, model, cpaBaseURL string) 
 	} else {
 		requestBody["max_tokens"] = 1
 	}
-	if strings.HasPrefix(model, agy.Prefix) {
+	agySettings, err := k.Store.AGYSettings(ctx)
+	if err != nil {
+		return result, errors.New("无法读取模型路由配置")
+	}
+	_, agyModel := agySettings.Resolve(model)
+	if strings.HasPrefix(model, agy.Prefix) || agyModel {
 		base.Path = strings.TrimSuffix(base.Path, "/v1/chat/completions") + "/v1/responses"
 		requestBody = map[string]any{"model": model, "input": "Reply with OK.", "stream": false}
 	}

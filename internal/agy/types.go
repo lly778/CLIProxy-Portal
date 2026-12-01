@@ -23,13 +23,14 @@ type Model struct {
 }
 
 type ModelRule struct {
-	ID           string   `json:"id"`
-	Enabled      bool     `json:"enabled"`
-	Alias        string   `json:"alias,omitempty"`
-	Aliases      []string `json:"aliases,omitempty"`
-	HideOriginal bool     `json:"hide_original,omitempty"`
-	Effort       string   `json:"effort,omitempty"`
-	Cap          string   `json:"cap,omitempty"`
+	ID            string   `json:"id"`
+	Enabled       bool     `json:"enabled"`
+	Alias         string   `json:"alias,omitempty"`
+	Aliases       []string `json:"aliases,omitempty"`
+	PublicAliases []string `json:"public_aliases,omitempty"`
+	HideOriginal  bool     `json:"hide_original,omitempty"`
+	Effort        string   `json:"effort,omitempty"`
+	Cap           string   `json:"cap,omitempty"`
 }
 
 // Settings contains no OAuth credentials or caller keys. Model capabilities are
@@ -63,12 +64,17 @@ func (s Settings) Validate() error {
 			return errors.New("AGY 模型配置无效或重复")
 		}
 		seen[r.ID] = true
-		aliases := r.AllAliases()
+		for _, alias := range r.AllAliases() {
+			if !validID(alias) {
+				return errors.New("AGY 别名无效")
+			}
+		}
+		aliases := r.AliasNames()
 		if len(aliases) > 32 || r.HideOriginal && len(aliases) == 0 {
 			return errors.New("AGY 别名配置无效")
 		}
 		for _, alias := range aliases {
-			if !validID(alias) {
+			if !validName(alias, 128) {
 				return errors.New("AGY 别名无效")
 			}
 		}
@@ -86,7 +92,7 @@ func (s Settings) Validate() error {
 	}
 	public := map[string]bool{}
 	for _, r := range s.Rules {
-		for _, id := range append([]string{r.ID}, r.AllAliases()...) {
+		for _, id := range append([]string{Prefix + r.ID}, r.AliasNames()...) {
 			if id == "" {
 				continue
 			}
@@ -106,6 +112,17 @@ func (r ModelRule) AllAliases() []string {
 		v = append(v, r.Alias)
 	}
 	return v
+}
+
+// Existing stored aliases are suffixes in the AGY namespace. New public
+// aliases are complete client-facing names, including optional prefixes.
+func (r ModelRule) AliasNames() []string {
+	legacy := r.AllAliases()
+	names := make([]string, 0, len(legacy)+len(r.PublicAliases))
+	for _, alias := range legacy {
+		names = append(names, Prefix+alias)
+	}
+	return append(names, r.PublicAliases...)
 }
 
 func PublicEffort(v string) string {
@@ -130,8 +147,8 @@ func (s Settings) Visible() []Model {
 				if !r.HideOriginal {
 					out = append(out, m)
 				}
-				for _, alias := range r.AllAliases() {
-					m.ID = Prefix + alias
+				for _, alias := range r.AliasNames() {
+					m.ID = alias
 					out = append(out, m)
 				}
 				break
@@ -142,7 +159,11 @@ func (s Settings) Visible() []Model {
 }
 
 func validID(v string) bool {
-	if v == "" || len(v) > 120 {
+	return validName(v, 120)
+}
+
+func validName(v string, maximum int) bool {
+	if v == "" || len(v) > maximum {
 		return false
 	}
 	for _, c := range v {
@@ -154,14 +175,13 @@ func validID(v string) bool {
 }
 
 func (s Settings) Resolve(public string) (ModelRule, bool) {
-	if !s.Enabled || !strings.HasPrefix(public, Prefix) {
+	if !s.Enabled {
 		return ModelRule{}, false
 	}
-	name := strings.TrimPrefix(public, Prefix)
 	for _, r := range s.Rules {
-		match := name == r.ID && !r.HideOriginal
-		for _, alias := range r.AllAliases() {
-			match = match || name == alias
+		match := strings.EqualFold(public, Prefix+r.ID) && !r.HideOriginal
+		for _, alias := range r.AliasNames() {
+			match = match || strings.EqualFold(public, alias)
 		}
 		if r.Enabled && match {
 			return r, true

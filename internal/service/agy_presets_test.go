@@ -34,7 +34,7 @@ func TestAGYPresetUsesLocalAtomicSettings(t *testing.T) {
 		t.Fatalf("preset round trip mismatch: %+v", actual)
 	}
 	updated, _ := st.AGYSettings(ctx)
-	if _, ok := updated.Resolve("agy/friendly"); !ok {
+	if _, ok := updated.Resolve("friendly"); !ok {
 		t.Fatal("alias did not resolve")
 	}
 	if _, ok := updated.Resolve("agy/gemini"); ok {

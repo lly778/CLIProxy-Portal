@@ -181,7 +181,19 @@ func (k *Keys) readClientModelCatalog(ctx context.Context) ([]ClientCatalogModel
 	if agyErr != nil {
 		return nil, agyErr
 	}
+	agySettings, err := k.Store.AGYSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for _, m := range additional {
+		if index, exists := seen[strings.ToLower(m.ID)]; exists {
+			if _, routed := agySettings.Resolve(m.ID); !routed {
+				continue
+			}
+			// An AGY alias may reuse a disabled CPA name. Its capabilities belong
+			// to the resolved AGY model, not that inactive CPA definition.
+			models[index].SupportedReasoningLevels = nil
+		}
 		add(m.ID)
 		setLevels(m.ID, m.SupportedReasoningLevels)
 	}

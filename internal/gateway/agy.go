@@ -66,7 +66,19 @@ func (g *Gateway) routeAGY(w http.ResponseWriter, r *http.Request, m *requestMea
 		header.Model, err = scanner.metadata(2048)
 		return err
 	})
-	if e != nil || !strings.HasPrefix(header.Model, agy.Prefix) {
+	if e != nil {
+		return false
+	}
+	settings, settingsErr := g.store.AGYSettings(r.Context())
+	if settingsErr != nil {
+		if m != nil {
+			m.failure("preparation_failed", http.StatusServiceUnavailable)
+		}
+		agy.WriteError(w, &agy.Error{Status: 503, Code: "configuration_unavailable", Message: "无法读取模型路由配置"})
+		return true
+	}
+	_, matched := settings.Resolve(header.Model)
+	if !strings.HasPrefix(header.Model, agy.Prefix) && !matched {
 		return false
 	}
 	defer r.Body.Close()
@@ -109,11 +121,6 @@ func (g *Gateway) routeAGY(w http.ResponseWriter, r *http.Request, m *requestMea
 	user, e := g.store.UserByID(r.Context(), key.UserID)
 	if e != nil || user.Status != domain.StatusApproved {
 		failure(&agy.Error{Status: 403, Code: "account_disabled", Message: "当前门户账号不可调用"})
-		return true
-	}
-	settings, e := g.store.AGYSettings(r.Context())
-	if e != nil {
-		failure(e)
 		return true
 	}
 	rule, ok := settings.Resolve(header.Model)

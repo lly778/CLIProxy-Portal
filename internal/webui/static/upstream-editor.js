@@ -69,7 +69,7 @@
       input.type = "text";
       input.value = value || "";
       input.maxLength = 128;
-      input.placeholder = "用户侧模型名";
+      input.placeholder = row.channel.channel === "agy" ? "用户侧模型名，可不带 agy/" : "用户侧模型名";
       input.autocomplete = "off";
       input.setAttribute("aria-label", row.channel.label + " " + row.model.id + " 的别名");
       field.appendChild(input);
