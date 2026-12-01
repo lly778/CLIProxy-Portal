@@ -46,7 +46,9 @@ func (s *Server) supplementGatewayFailures(ctx context.Context, page cpamp.Event
 			reason = "Connection interrupted or response incomplete"
 		}
 		e := cpamp.EventRow{PortalTimingID: row.ID, RequestID: row.CPARequestID, TimestampMS: row.StartedAt.UnixMilli(), APIKeyHash: row.APIKeyHash, Model: "—", Failed: true, FailSummary: reason}
-		if row.StatusCode >= 400 {
+		// An interrupted stream can have a successful response header and still
+		// fail as a request when the body is incomplete.
+		if row.StatusCode >= 400 || (row.FailureReason == "connection_interrupted" && row.StatusCode >= 200) {
 			code := int64(row.StatusCode)
 			e.FailStatusCode = &code
 		}

@@ -295,7 +295,10 @@ func (k *Keys) annotateRequestFailures(ctx context.Context, value cpamp.Analytic
 			e.Failed = true
 			e.FailSummary = gatewayFailureMessage(failure.Reason)
 		}
-		if failure.StatusCode >= 400 && (useGatewayOutcome || e.FailStatusCode == nil || *e.FailStatusCode < 400) {
+		hasUpstreamStatus := e.FailStatusCode != nil && *e.FailStatusCode >= 200
+		useGatewayErrorCode := failure.StatusCode >= 400 && (useGatewayOutcome || !hasUpstreamStatus || *e.FailStatusCode < 400)
+		useInterruptedStreamCode := failure.Reason == "connection_interrupted" && failure.StatusCode >= 200 && !hasUpstreamStatus
+		if useGatewayErrorCode || useInterruptedStreamCode {
 			code := int64(failure.StatusCode)
 			e.FailStatusCode = &code
 		}
