@@ -163,10 +163,10 @@ func (k *Keys) agyCatalog(ctx context.Context) ([]ClientCatalogModel, error) {
 		out = append(out, ClientCatalogModel{ID: agy.Prefix + m.ID, SupportedReasoningLevels: append([]string(nil), m.Levels...)})
 	}
 	for _, r := range s.Rules {
-		for _, alias := range r.AllAliases() {
+		for _, alias := range r.AliasNames() {
 			for _, m := range s.Models {
 				if m.ID == r.ID {
-					out = append(out, ClientCatalogModel{ID: agy.Prefix + alias, SupportedReasoningLevels: append([]string(nil), m.Levels...)})
+					out = append(out, ClientCatalogModel{ID: alias, SupportedReasoningLevels: append([]string(nil), m.Levels...)})
 				}
 			}
 		}
