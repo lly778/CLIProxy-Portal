@@ -208,7 +208,13 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 				view.TotalLatency, view.LatencyDetail = requestTimingDisplay(timing, e)
 				if timing.FailureReason == "idle_timeout" {
 					view.Status, view.StatusLabel = "failed", "失败"
-					view.Error = "Gateway idle timeout: no I/O progress for 60 seconds"
+					e.Failed = true
+					e.FailSummary = "Gateway idle timeout: no I/O progress for 60 seconds"
+					if timing.StatusCode >= 400 {
+						code := int64(timing.StatusCode)
+						e.FailStatusCode = &code
+					}
+					view.Error = requestFailureText(e)
 					view.ErrorFull = view.Error
 				}
 			}

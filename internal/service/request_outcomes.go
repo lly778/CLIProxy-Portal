@@ -278,7 +278,7 @@ func (k *Keys) annotateRequestFailures(ctx context.Context, value cpamp.Analytic
 			identities = append(identities, [2]string{strings.ToLower(e.RequestID), strings.ToLower(e.APIKeyHash)})
 		}
 	}
-	reasons, err := k.Store.FailedRequestReasons(ctx, identities)
+	failures, err := k.Store.FailedRequestDetails(ctx, identities)
 	if err != nil {
 		return value, err
 	}
@@ -286,13 +286,18 @@ func (k *Keys) annotateRequestFailures(ctx context.Context, value cpamp.Analytic
 	page.Items = append([]cpamp.EventRow(nil), page.Items...)
 	for i := range page.Items {
 		e := &page.Items[i]
-		if reason, ok := reasons[[2]string{strings.ToLower(e.RequestID), strings.ToLower(e.APIKeyHash)}]; ok {
-			if e.Failed && reason != "idle_timeout" && reason != "connection_interrupted" {
-				continue
-			}
+		failure, ok := failures[[2]string{strings.ToLower(e.RequestID), strings.ToLower(e.APIKeyHash)}]
+		if !ok {
+			continue
+		}
+		useGatewayOutcome := !e.Failed || failure.Reason == "idle_timeout" || failure.Reason == "connection_interrupted"
+		if useGatewayOutcome {
 			e.Failed = true
-			e.FailSummary = gatewayFailureMessage(reason)
-			e.FailStatusCode = nil
+			e.FailSummary = gatewayFailureMessage(failure.Reason)
+		}
+		if failure.StatusCode >= 400 && (useGatewayOutcome || e.FailStatusCode == nil || *e.FailStatusCode < 400) {
+			code := int64(failure.StatusCode)
+			e.FailStatusCode = &code
 		}
 	}
 	value.Events = &page

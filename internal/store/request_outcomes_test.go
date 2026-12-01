@@ -57,8 +57,9 @@ func TestRequestOutcomeBackfillIsIdempotentAndObservationsAreNotFailures(t *test
 	if err != nil || len(data.Failures) != 1 || data.Failures[0].Reason != "connection_interrupted" || len(data.Rejections) != 1 || data.Rejections[0].Calls != 1 {
 		t.Fatalf("scope/backfill=%+v err=%v", data, err)
 	}
-	reasons, err := s.FailedRequestReasons(t.Context(), [][2]string{{"request", "key"}, {"request", "other"}})
-	if err != nil || len(reasons) != 1 || reasons[[2]string{"request", "key"}] != "connection_interrupted" {
+	failures, err := s.FailedRequestDetails(t.Context(), [][2]string{{"request", "key"}, {"request", "other"}})
+	want := RequestFailureDetails{Reason: "connection_interrupted", StatusCode: 200}
+	if err != nil || len(failures) != 1 || failures[[2]string{"request", "key"}] != want {
 		t.Fatal("exact request/key scope lost")
 	}
 }

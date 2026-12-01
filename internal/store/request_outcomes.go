@@ -131,24 +131,30 @@ func (s *Store) SaveFailureReconciliation(ctx context.Context, failures []domain
 	return tx.Commit()
 }
 
-// Exact request/key lookup for the displayed page only. No time/name guessing.
-func (s *Store) FailedRequestReasons(ctx context.Context, identities [][2]string) (map[[2]string]string, error) {
-	result := make(map[[2]string]string)
+type RequestFailureDetails struct {
+	Reason     string
+	StatusCode int
+}
+
+// Exact request/key lookup for the displayed page only.
+func (s *Store) FailedRequestDetails(ctx context.Context, identities [][2]string) (map[[2]string]RequestFailureDetails, error) {
+	result := make(map[[2]string]RequestFailureDetails)
 	if len(identities) == 0 {
 		return result, nil
 	}
 	payload, _ := json.Marshal(identities)
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT f.request_id,f.api_key_hash,f.failure_reason FROM json_each(?) j JOIN gateway_request_failures f ON f.request_id=json_extract(j.value,'$[0]') AND f.api_key_hash=json_extract(j.value,'$[1]')`, string(payload))
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT f.request_id,f.api_key_hash,f.failure_reason,f.status_code FROM json_each(?) j JOIN gateway_request_failures f ON f.request_id=json_extract(j.value,'$[0]') AND f.api_key_hash=json_extract(j.value,'$[1]')`, string(payload))
 	if err != nil {
 		return result, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, key, reason string
-		if err := rows.Scan(&id, &key, &reason); err != nil {
+		var id, key string
+		var failure RequestFailureDetails
+		if err := rows.Scan(&id, &key, &failure.Reason, &failure.StatusCode); err != nil {
 			return result, err
 		}
-		result[[2]string{id, key}] = reason
+		result[[2]string{id, key}] = failure
 	}
 	return result, rows.Err()
 }

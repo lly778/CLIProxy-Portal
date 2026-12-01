@@ -27,7 +27,7 @@ func TestGatewayIdleTimeoutShowsFailureDespiteUpstreamSuccess(t *testing.T) {
 	s := &Server{Store: st, Cfg: config.Config{TimeZone: time.UTC}}
 	event := cpamp.EventRow{RequestID: "request", APIKeyHash: "key", TimestampMS: now.Add(time.Second).UnixMilli(), InputTokens: 10, OutputTokens: 20, TotalTokens: 30}
 	view := s.requestView(event)
-	if view.Status != "failed" || !strings.Contains(view.ErrorFull, "idle timeout") || !strings.Contains(view.LatencyDetail, "连续 60 秒") || view.TotalTokens != "30" {
+	if view.Status != "failed" || view.ErrorFull != "HTTP 504 · Gateway idle timeout: no I/O progress for 60 seconds" || view.Error != view.ErrorFull || !strings.Contains(view.LatencyDetail, "连续 60 秒") || view.TotalTokens != "30" {
 		t.Fatalf("upstream success concealed gateway timeout or lost usage: %+v", view)
 	}
 }
