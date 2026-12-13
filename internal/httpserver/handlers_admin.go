@@ -881,6 +881,9 @@ func (s *Server) adminUpstreamChannelView(r *http.Request, channel string, layou
 					plan := ""
 					if channel == "codex" && !strings.EqualFold(strings.TrimSpace(window.PlanType), "unknown") {
 						plan = strings.ToUpper(strings.TrimSpace(window.PlanType))
+						if plan == "PROLITE" {
+							plan = "Pro Lite"
+						}
 					}
 					statusClass := "success"
 					if window.RemainingPercent < 20 {
