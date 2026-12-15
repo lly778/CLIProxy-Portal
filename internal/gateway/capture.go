@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 const (
@@ -41,6 +43,17 @@ func decodeCaptureBody(raw []byte, encoding string) ([]byte, bool, error) {
 			continue
 		case "gzip", "x-gzip":
 			reader, err = gzip.NewReader(bytes.NewReader(raw))
+		case "zstd":
+			// Stream CPA's compressed SSE through the same output limit as gzip.
+			decoder, decodeErr := zstd.NewReader(bytes.NewReader(raw),
+				zstd.WithDecoderConcurrency(1),
+				zstd.WithDecoderMaxWindow(CaptureLimit),
+				zstd.WithDecodeBuffersBelow(0),
+			)
+			if decodeErr != nil {
+				return nil, false, decodeErr
+			}
+			reader = decoder.IOReadCloser()
 		case "deflate":
 			reader, err = zlib.NewReader(bytes.NewReader(raw))
 			if err != nil {
