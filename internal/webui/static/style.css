@@ -709,15 +709,27 @@ body.is-masonry-sorting, body.is-masonry-sorting * { cursor: grabbing !important
 .request-model-cell { min-width: 0; white-space: normal; }
 .request-model-text { display: -webkit-box; overflow: hidden; overflow-wrap: break-word; word-break: normal; white-space: normal; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .request-log-table td:nth-child(n+5):nth-child(-n+11) { padding-right: 4px; padding-left: 4px; }
-.request-detail-table .request-model-cell { width: 17%; }
-.request-detail-table .request-client-cell { width: 12%; min-width: 138px; }
 .request-client { display: block; max-width: 160px; margin: auto; font-size: 13px; line-height: 1.4; }
 .request-client, .request-client small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .request-client small { font-size: 11px; }
 .request-status-cell { width: 1%; min-width: 90px; }
-.request-detail-table .request-status-cell { width: 14%; min-width: 180px; }
 .request-download-cell { width: 1%; min-width: 100px; }
 .request-log-table th.request-download-cell, .request-log-table td.request-download-cell, .request-detail-table th.request-download-cell, .request-detail-table td.request-download-cell { padding-left: 0; padding-right: 16px; }
+/* Both personal logs have twelve columns. Keep long values from squeezing the model or download link. */
+@media (min-width: 761px) {
+  .request-detail-table table { min-width: 980px; table-layout: fixed; }
+  .request-detail-table th, .request-detail-table td { padding-inline: 5px; }
+  .request-detail-table th:nth-child(1) { width: 11.5%; }
+  .request-detail-table th:nth-child(2) { width: 17.5%; }
+  .request-detail-table th:nth-child(3) { width: 11.5%; }
+  .request-detail-table th:nth-child(n+4):nth-child(-n+8) { width: 5.5%; }
+  .request-detail-table th:nth-child(9) { width: 6%; }
+  .request-detail-table th:nth-child(10) { width: 7.5%; }
+  .request-detail-table .request-status-cell { width: 12%; min-width: 0; }
+  .request-detail-table .request-download-cell { width: 6.5%; min-width: 0; }
+  .request-detail-table td:first-child { white-space: normal; }
+  .request-detail-table .request-model-text { text-wrap: balance; }
+}
 .request-status-download { color: var(--primary); font-weight: 600; }
 .request-status-download:hover { color: var(--primary-dark); text-decoration: underline; }
 .request-status-detail { display: -webkit-box; max-width: 210px; max-height: 7em; margin: 4px auto 0; overflow: hidden; line-height: 1.4; overflow-wrap: anywhere; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
