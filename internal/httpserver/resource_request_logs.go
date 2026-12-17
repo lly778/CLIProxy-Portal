@@ -13,6 +13,7 @@ import (
 type resourceRequestDetail struct {
 	Reason     string `json:"reason"`
 	Message    string `json:"message"`
+	UserAgent  string `json:"user_agent,omitempty"`
 	StatusCode int    `json:"status_code,omitempty"`
 }
 
@@ -47,7 +48,7 @@ func resourceRequestEvent(e domain.AuditEvent) cpamp.EventRow {
 	row := cpamp.EventRow{PortalResourceID: e.ID, PortalUserID: e.TargetID,
 		PortalUserLabel: e.TargetLabel, PortalResourceObserved: observed,
 		TimestampMS: e.CreatedAt.UnixMilli(), Model: "—", Failed: !observed,
-		FailSummary: detail.Message}
+		UserAgent: detail.UserAgent, FailSummary: detail.Message}
 	if !observed && detail.StatusCode >= 400 && detail.StatusCode <= 599 {
 		code := int64(detail.StatusCode)
 		row.FailStatusCode = &code

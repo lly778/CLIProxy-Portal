@@ -171,6 +171,7 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 	}
 	errorFull := requestFailureText(e)
 	view := webui.RequestView{At: s.formatTime(time.UnixMilli(e.TimestampMS)), Model: requestModelLabel(e), Status: status, StatusLabel: label, InputTokens: compactNumber(e.InputTokens), OutputTokens: compactNumber(e.OutputTokens), CacheTokens: compactNumber(e.CachedTokens + e.CacheReadTokens + e.CacheCreationTokens), ReasoningTokens: compactNumber(e.ReasoningTokens), ReasoningEffort: reasoningEffortLabel(e.ReasoningEffort), TotalTokens: compactNumber(e.TotalTokens), Latency: latency, Error: errorFull, ErrorFull: errorFull}
+	view.Client = requestClient(e.UserAgent)
 	view.TotalLatency = "—"
 	view.LatencyDetail = "模型调用耗时：" + latency + "\n此请求未记录服务器耗时"
 	if e.PortalResourceID != 0 {
@@ -188,6 +189,9 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 	}
 	if s.Store != nil && e.PortalTimingID != "" {
 		if timing, err := s.Store.GatewayTimingByID(contextBackground(), e.PortalTimingID, e.APIKeyHash); err == nil {
+			if view.Client.Name == "" {
+				view.Client = requestClient(timing.UserAgent)
+			}
 			view.TotalLatency, view.LatencyDetail = requestTimingDisplay(timing, e)
 			if e.PortalUsageKnown == nil {
 				view.InputTokens, view.OutputTokens, view.CacheTokens = "—", "—", "—"
@@ -205,6 +209,9 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 			// Correlate by request ID and key, then validate the full measured
 			// interval. Long uploads must not be discarded by a fixed window.
 			if !eventAt.Before(timing.StartedAt.Add(-time.Second)) && !eventAt.After(timing.EndedAt.Add(5*time.Second)) {
+				if view.Client.Name == "" {
+					view.Client = requestClient(timing.UserAgent)
+				}
 				view.TotalLatency, view.LatencyDetail = requestTimingDisplay(timing, e)
 				if timing.FailureReason == "idle_timeout" {
 					view.Status, view.StatusLabel = "failed", "失败"
@@ -229,6 +236,26 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 		}
 	}
 	return view
+}
+
+// Some clients use spaces in the product name, e.g. Codex Desktop/0.172.0.
+func requestClient(userAgent string) webui.RequestClientView {
+	ua := gateway.BoundedUserAgent(userAgent)
+	product, _, _ := strings.Cut(ua, "(")
+	name, version, _ := strings.Cut(product, "/")
+	name = strings.TrimSpace(name)
+	version, _, _ = strings.Cut(strings.TrimSpace(version), " ")
+	switch strings.ToLower(name) {
+	case "", "-", "unknown":
+		return webui.RequestClientView{}
+	case "codex_cli_rs", "codex-cli", "codex-tui":
+		name = "Codex CLI"
+	case "deepseek-harness":
+		name = "DSH"
+	case "claude-cli":
+		name = "Claude Code"
+	}
+	return webui.RequestClientView{Name: name, Version: version, UserAgent: ua}
 }
 
 // requestModelLabel shows what the client requested and where CPA routed it.

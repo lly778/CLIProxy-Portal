@@ -71,7 +71,7 @@ func (s *Server) resourceAudit(ctx context.Context, events []resourcecontrol.Eve
 		if e.Observed {
 			status = 0
 		}
-		detail, err := json.Marshal(resourceRequestDetail{Reason: e.Reason, Message: resourceReason(e.Reason), StatusCode: status})
+		detail, err := json.Marshal(resourceRequestDetail{Reason: e.Reason, Message: resourceReason(e.Reason), StatusCode: status, UserAgent: e.UserAgent})
 		if err != nil {
 			return err
 		}

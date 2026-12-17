@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +27,14 @@ func (m *requestMeasurement) modelResponseStarted(started bool) {
 	}
 }
 
+// BoundedUserAgent limits client-supplied metadata retained in request logs.
+func BoundedUserAgent(value string) string {
+	if len(value) > 512 {
+		value = value[:512]
+	}
+	return strings.Join(strings.Fields(strings.ToValidUTF8(value, "")), " ")
+}
+
 func (g *Gateway) startMeasurement(r *http.Request, start time.Time, source string) *requestMeasurement {
 	key := apiKey(r)
 	if key == "" {
@@ -40,7 +49,10 @@ func (g *Gateway) startMeasurement(r *http.Request, start time.Time, source stri
 	if err != nil {
 		return nil
 	}
-	return &requestMeasurement{row: store.GatewayRequestTiming{ID: id, UserID: owner.UserID, APIKeyHash: hash, StartedAt: start, StartSource: source}}
+	return &requestMeasurement{row: store.GatewayRequestTiming{
+		ID: id, UserID: owner.UserID, APIKeyHash: hash, StartedAt: start, StartSource: source,
+		UserAgent: BoundedUserAgent(r.UserAgent()),
+	}}
 }
 
 func elapsedMS(start, at time.Time) *int64 {

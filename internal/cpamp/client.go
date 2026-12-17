@@ -548,6 +548,7 @@ type EventRow struct {
 	PortalUsageKnown       *bool  `json:"-"`
 
 	RequestID           string `json:"request_id,omitempty"`
+	UserAgent           string `json:"user_agent,omitempty"`
 	EventHash           string `json:"event_hash"`
 	TimestampMS         int64  `json:"timestamp_ms"`
 	Model               string `json:"model"`

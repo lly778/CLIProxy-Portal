@@ -10,6 +10,7 @@ import (
 type Event struct {
 	At         time.Time `json:"at"`
 	User       string    `json:"user"`
+	UserAgent  string    `json:"user_agent,omitempty"`
 	Reason     string    `json:"reason"`
 	Observed   bool      `json:"observed"`
 	StatusCode int       `json:"status_code,omitempty"`
@@ -148,16 +149,13 @@ func (c *Controller) UpdateMetrics(m Metrics, now time.Time) {
 		}
 	}
 }
-func (c *Controller) event(user, reason string, observed bool) {
-	c.eventWithStatus(user, reason, observed, 0)
-}
-func (c *Controller) eventWithStatus(user, reason string, observed bool, status int) {
-	if observed {
+func (c *Controller) event(e Event) {
+	if e.Observed {
 		c.observed++
 	} else {
 		c.rejected++
 	}
-	e := Event{At: time.Now().UTC(), User: user, Reason: reason, Observed: observed, StatusCode: status}
+	e.At = time.Now().UTC()
 	// Queue backpressure never holds the admission/monitor mutex. The bounded
 	// channel stores individual events; the writer batches commits, never records.
 	c.mu.Unlock()
@@ -235,13 +233,14 @@ func (c *Controller) Record(user, reason string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	observe := c.policy.Mode != "enforce"
-	c.event(user, reason, observe)
+	c.event(Event{User: user, Reason: reason, Observed: observe})
 	return !observe
 }
 
 type Lease struct {
 	c                     *Controller
 	user                  string
+	userAgent             string
 	Policy                Policy
 	onceModel, onceFinish sync.Once
 }
@@ -257,7 +256,7 @@ func (l *Lease) Record(reason string) {
 func (l *Lease) RecordStatus(reason string, status int) {
 	l.c.mu.Lock()
 	defer l.c.mu.Unlock()
-	l.c.eventWithStatus(l.user, reason, l.Policy.Mode != "enforce", status)
+	l.c.event(Event{User: l.user, UserAgent: l.userAgent, Reason: reason, Observed: l.Policy.Mode != "enforce", StatusCode: status})
 }
 
 func (l *Lease) ModelDone() {
@@ -276,6 +275,10 @@ func (l *Lease) Finish() {
 }
 
 func (c *Controller) Acquire(user string) (*Lease, string) {
+	return c.AcquireWithUserAgent(user, "")
+}
+
+func (c *Controller) AcquireWithUserAgent(user, userAgent string) (*Lease, string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	reason := ""
@@ -295,7 +298,7 @@ func (c *Controller) Acquire(user string) (*Lease, string) {
 		reason = c.paused
 	}
 	if reason != "" {
-		c.event(user, reason, p.Mode != "enforce")
+		c.event(Event{User: user, UserAgent: userAgent, Reason: reason, Observed: p.Mode != "enforce"})
 		if p.Mode == "enforce" {
 			return nil, reason
 		}
@@ -303,7 +306,7 @@ func (c *Controller) Acquire(user string) (*Lease, string) {
 	c.active++
 	c.processing++
 	c.users[user]++
-	return &Lease{c: c, user: user, Policy: p}, ""
+	return &Lease{c: c, user: user, userAgent: userAgent, Policy: p}, ""
 }
 func (c *Controller) Snapshot() Snapshot {
 	c.mu.Lock()

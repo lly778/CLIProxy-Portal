@@ -225,10 +225,17 @@ type ModelUsageView struct {
 	TokenValue   int64
 }
 
+type RequestClientView struct {
+	Name      string
+	Version   string
+	UserAgent string
+}
+
 type RequestView struct {
 	At              string
 	CaptureID       string
 	Model           string
+	Client          RequestClientView
 	Status          string
 	StatusLabel     string
 	InputTokens     string

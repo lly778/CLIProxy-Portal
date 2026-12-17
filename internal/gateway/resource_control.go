@@ -30,7 +30,7 @@ func (g *Gateway) serveResourceHTTP(w http.ResponseWriter, r *http.Request) {
 			user = owner.UserID
 		}
 	}
-	lease, reason := g.Resources.Acquire(user)
+	lease, reason := g.Resources.AcquireWithUserAgent(user, BoundedUserAgent(r.UserAgent()))
 	if lease == nil {
 		status := 429
 		if reason != "global_concurrency" && reason != "user_concurrency" {

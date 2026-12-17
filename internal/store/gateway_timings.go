@@ -8,7 +8,7 @@ import (
 	"cliproxy-portal/internal/domain"
 )
 
-// GatewayRequestTiming contains only server-side timestamps and durations.
+// GatewayRequestTiming contains server-side timings and request metadata.
 // It is saved independently of dialogue extraction, including empty/error bodies.
 type GatewayRequestTiming struct {
 	AGY               *AGYUsage
@@ -16,6 +16,7 @@ type GatewayRequestTiming struct {
 	UserID            string
 	APIKeyHash        string
 	CPARequestID      string
+	UserAgent         string
 	StartedAt         time.Time
 	EndedAt           time.Time
 	StartSource       string
@@ -48,15 +49,18 @@ func GatewayTimingStages(row GatewayRequestTiming) GatewayRequestTiming {
 	return row
 }
 
+const gatewayTimingColumns = `id,user_id,api_key_hash,cpa_request_id,started_at_ms,ended_at_ms,start_source,request_read_ms,upstream_headers_ms,response_started_ms,total_ms,completed,status_code,failure_reason,user_agent`
+
 func (s *Store) SaveGatewayRequestTiming(ctx context.Context, row GatewayRequestTiming) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO gateway_request_timings
-		(id,user_id,api_key_hash,cpa_request_id,started_at_ms,ended_at_ms,start_source,request_read_ms,upstream_headers_ms,response_started_ms,total_ms,completed,status_code,failure_reason)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, row.ID, row.UserID, row.APIKeyHash, row.CPARequestID, row.StartedAt.UnixMilli(), row.EndedAt.UnixMilli(), row.StartSource, row.RequestReadMS, row.UpstreamHeadersMS, row.ResponseStartedMS, row.TotalMS, row.Completed, row.StatusCode, row.FailureReason)
+	_, err = tx.ExecContext(ctx, `INSERT INTO gateway_request_timings (`+gatewayTimingColumns+`)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, row.ID, row.UserID, row.APIKeyHash, row.CPARequestID,
+		row.StartedAt.UnixMilli(), row.EndedAt.UnixMilli(), row.StartSource, row.RequestReadMS,
+		row.UpstreamHeadersMS, row.ResponseStartedMS, row.TotalMS, row.Completed, row.StatusCode, row.FailureReason, row.UserAgent)
 	if err != nil {
 		return err
 	}
@@ -90,24 +94,24 @@ func (s *Store) SaveGatewayRequestTiming(ctx context.Context, row GatewayRequest
 	return tx.Commit()
 }
 
-func (s *Store) GatewayTimingByCPARequest(ctx context.Context, requestID, apiKeyHash string) (GatewayRequestTiming, error) {
+func scanGatewayTiming(scanner interface{ Scan(...any) error }) (GatewayRequestTiming, error) {
 	var row GatewayRequestTiming
 	var start, end int64
-	err := s.db.QueryRowContext(ctx, `SELECT id,user_id,api_key_hash,cpa_request_id,started_at_ms,ended_at_ms,start_source,request_read_ms,upstream_headers_ms,response_started_ms,total_ms,completed,status_code,failure_reason
-		FROM gateway_request_timings WHERE cpa_request_id=? AND api_key_hash=? ORDER BY started_at_ms DESC LIMIT 1`, requestID, apiKeyHash).
-		Scan(&row.ID, &row.UserID, &row.APIKeyHash, &row.CPARequestID, &start, &end, &row.StartSource, &row.RequestReadMS, &row.UpstreamHeadersMS, &row.ResponseStartedMS, &row.TotalMS, &row.Completed, &row.StatusCode, &row.FailureReason)
+	err := scanner.Scan(&row.ID, &row.UserID, &row.APIKeyHash, &row.CPARequestID, &start, &end,
+		&row.StartSource, &row.RequestReadMS, &row.UpstreamHeadersMS, &row.ResponseStartedMS,
+		&row.TotalMS, &row.Completed, &row.StatusCode, &row.FailureReason, &row.UserAgent)
 	row.StartedAt, row.EndedAt = time.UnixMilli(start).UTC(), time.UnixMilli(end).UTC()
 	return row, err
 }
 
+func (s *Store) GatewayTimingByCPARequest(ctx context.Context, requestID, apiKeyHash string) (GatewayRequestTiming, error) {
+	return scanGatewayTiming(s.db.QueryRowContext(ctx, `SELECT `+gatewayTimingColumns+`
+		FROM gateway_request_timings WHERE cpa_request_id=? AND api_key_hash=? ORDER BY started_at_ms DESC LIMIT 1`, requestID, apiKeyHash))
+}
+
 func (s *Store) GatewayTimingByID(ctx context.Context, id, keyHash string) (GatewayRequestTiming, error) {
-	var row GatewayRequestTiming
-	var start, end int64
-	err := s.db.QueryRowContext(ctx, `SELECT id,user_id,api_key_hash,cpa_request_id,started_at_ms,ended_at_ms,start_source,request_read_ms,upstream_headers_ms,response_started_ms,total_ms,completed,status_code,failure_reason
-		FROM gateway_request_timings WHERE id=? AND api_key_hash=?`, id, keyHash).
-		Scan(&row.ID, &row.UserID, &row.APIKeyHash, &row.CPARequestID, &start, &end, &row.StartSource, &row.RequestReadMS, &row.UpstreamHeadersMS, &row.ResponseStartedMS, &row.TotalMS, &row.Completed, &row.StatusCode, &row.FailureReason)
-	row.StartedAt, row.EndedAt = time.UnixMilli(start).UTC(), time.UnixMilli(end).UTC()
-	return row, err
+	return scanGatewayTiming(s.db.QueryRowContext(ctx, `SELECT `+gatewayTimingColumns+`
+		FROM gateway_request_timings WHERE id=? AND api_key_hash=?`, id, keyHash))
 }
 
 // Local failures have no trace, or have been reconciled without a CPA event.
@@ -123,7 +127,10 @@ func (s *Store) GatewayUntracedFailures(ctx context.Context, from, to time.Time,
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM gateway_request_failures f`+where, args...).Scan(&count); err != nil {
 		return nil, 0, err
 	}
-	query := `SELECT f.id,f.user_id,f.api_key_hash,f.request_id,f.started_at_ms,f.ended_at_ms,COALESCE(d.start_source,'handler_started'),d.request_read_ms,d.upstream_headers_ms,d.response_started_ms,f.ended_at_ms-f.started_at_ms,0,f.status_code,COALESCE(NULLIF(d.failure_reason,''),f.failure_reason) FROM gateway_request_failures f LEFT JOIN gateway_request_timings d ON d.id=f.id` + where + ` ORDER BY f.started_at_ms DESC,f.id DESC LIMIT ?`
+	query := `SELECT f.id,f.user_id,f.api_key_hash,f.request_id,f.started_at_ms,f.ended_at_ms,
+		COALESCE(d.start_source,'handler_started'),d.request_read_ms,d.upstream_headers_ms,d.response_started_ms,
+		f.ended_at_ms-f.started_at_ms,0,f.status_code,COALESCE(NULLIF(d.failure_reason,''),f.failure_reason),COALESCE(d.user_agent,'')
+		FROM gateway_request_failures f LEFT JOIN gateway_request_timings d ON d.id=f.id` + where + ` ORDER BY f.started_at_ms DESC,f.id DESC LIMIT ?`
 	args = append(args, max(1, min(limit, 100)))
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -132,12 +139,10 @@ func (s *Store) GatewayUntracedFailures(ctx context.Context, from, to time.Time,
 	defer rows.Close()
 	var result []GatewayRequestTiming
 	for rows.Next() {
-		var row GatewayRequestTiming
-		var start, end int64
-		if err := rows.Scan(&row.ID, &row.UserID, &row.APIKeyHash, &row.CPARequestID, &start, &end, &row.StartSource, &row.RequestReadMS, &row.UpstreamHeadersMS, &row.ResponseStartedMS, &row.TotalMS, &row.Completed, &row.StatusCode, &row.FailureReason); err != nil {
+		row, err := scanGatewayTiming(rows)
+		if err != nil {
 			return nil, 0, err
 		}
-		row.StartedAt, row.EndedAt = time.UnixMilli(start).UTC(), time.UnixMilli(end).UTC()
 		result = append(result, row)
 	}
 	return result, count, rows.Err()

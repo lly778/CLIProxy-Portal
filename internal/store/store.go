@@ -246,14 +246,18 @@ func (s *Store) migrate(ctx context.Context, registrationOpen bool) error {
 	if err := s.migrateOAuthPresetPayloads(ctx); err != nil {
 		return fmt.Errorf("upgrade OAuth preset format: %w", err)
 	}
-	for column, definition := range map[string]string{"status_code": "INTEGER NOT NULL DEFAULT 0", "failure_reason": "TEXT NOT NULL DEFAULT ''"} {
+	for column, definition := range map[string]string{
+		"status_code":    "INTEGER NOT NULL DEFAULT 0",
+		"failure_reason": "TEXT NOT NULL DEFAULT ''",
+		"user_agent":     "TEXT NOT NULL DEFAULT ''",
+	} {
 		var present int
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('gateway_request_timings') WHERE name=?`, column).Scan(&present); err != nil {
 			return err
 		}
 		if present == 0 {
 			if _, err := s.db.ExecContext(ctx, `ALTER TABLE gateway_request_timings ADD COLUMN `+column+` `+definition); err != nil {
-				return fmt.Errorf("migrate timing failure %s: %w", column, err)
+				return fmt.Errorf("migrate gateway timing column %s: %w", column, err)
 			}
 		}
 	}
