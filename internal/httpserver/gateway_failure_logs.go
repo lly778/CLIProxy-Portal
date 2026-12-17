@@ -67,8 +67,33 @@ func (s *Server) supplementGatewayFailures(ctx context.Context, page cpamp.Event
 	if len(items) > limit {
 		items = items[:limit]
 	}
+	if userID != "" {
+		s.fillRequestClients(ctx, userID, items)
+	}
 	page.Items, page.TotalCount = items, page.TotalCount+count
 	return page
+}
+
+// Enrich only the page copy, never the shared analytics cache. Exact event
+// and key hashes distinguish retries and clients using the same account.
+func (s *Server) fillRequestClients(ctx context.Context, userID string, items []cpamp.EventRow) {
+	var hashes []string
+	for _, item := range items {
+		if item.UserAgent == "" && item.EventHash != "" && item.PortalTimingID == "" {
+			hashes = append(hashes, item.EventHash)
+		}
+	}
+	clients, err := s.Store.HistoricalRequestClients(ctx, userID, hashes)
+	if err != nil {
+		s.Logger.Warn("read historical request clients", "error", err)
+		return
+	}
+	for i := range items {
+		item := &items[i]
+		if item.UserAgent == "" {
+			item.UserAgent = clients[[2]string{item.EventHash, item.APIKeyHash}]
+		}
+	}
 }
 
 func (s *Server) usageWithGatewayFailures(ctx context.Context, a cpamp.AnalyticsResponse, from, to time.Time, userID string, limit int) cpamp.AnalyticsResponse {

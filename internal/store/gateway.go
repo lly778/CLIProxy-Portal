@@ -3,8 +3,37 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 )
+
+// HistoricalRequestClients reads only the requested user's events. CPAMP's
+// filtered event page can omit the user agent even when the raw event has it.
+func (s *Store) HistoricalRequestClients(ctx context.Context, userID string, eventHashes []string) (map[[2]string]string, error) {
+	if userID == "" || len(eventHashes) == 0 {
+		return nil, nil
+	}
+	payload, err := json.Marshal(eventHashes)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT h.event_hash,h.api_key_hash,h.user_agent
+		FROM request_client_history h JOIN api_keys k ON k.key_hash=h.api_key_hash
+		WHERE h.event_hash IN (SELECT value FROM json_each(?)) AND k.user_id=?`, string(payload), userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	clients := make(map[[2]string]string)
+	for rows.Next() {
+		var eventHash, keyHash, agent string
+		if err := rows.Scan(&eventHash, &keyHash, &agent); err != nil {
+			return nil, err
+		}
+		clients[[2]string{eventHash, keyHash}] = agent
+	}
+	return clients, rows.Err()
+}
 
 // GatewayCapture is metadata only. Request and response bodies are stored as
 // encrypted files outside SQLite so normal database queries never load them.
