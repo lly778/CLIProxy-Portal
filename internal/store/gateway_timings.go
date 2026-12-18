@@ -51,6 +51,10 @@ func GatewayTimingStages(row GatewayRequestTiming) GatewayRequestTiming {
 
 const gatewayTimingColumns = `id,user_id,api_key_hash,cpa_request_id,started_at_ms,ended_at_ms,start_source,request_read_ms,upstream_headers_ms,response_started_ms,total_ms,completed,status_code,failure_reason,user_agent`
 
+// A trace and even HTTP 200 can precede an interrupted stream. Such calls
+// may have no CPAMP event, so they must not evict a successful request.
+const successfulGatewayTiming = `TRIM(cpa_request_id)<>'' AND completed=1 AND status_code<400 AND failure_reason=''`
+
 func (s *Store) SaveGatewayRequestTiming(ctx context.Context, row GatewayRequestTiming) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -79,16 +83,17 @@ func (s *Store) SaveGatewayRequestTiming(ctx context.Context, row GatewayRequest
 			return err
 		}
 	}
-	// Match dialogue retention: unidentified requests (e.g. an upstream 429
-	// without X-CPA-TRACE-ID) must not evict the 100 linkable request details.
-	// Both classes are bounded independently, regardless of success or failure.
+	// Keep 100 successful requests independently from other attempts. A page
+	// still in cache can also refer to older IDs in either detail table.
 	if _, err = tx.ExecContext(ctx, `DELETE FROM gateway_request_timings WHERE id IN
 		(SELECT id FROM (
 			SELECT id,ROW_NUMBER() OVER (
-				PARTITION BY CASE WHEN TRIM(cpa_request_id)='' THEN 0 ELSE 1 END
+				PARTITION BY CASE WHEN `+successfulGatewayTiming+` THEN 1 ELSE 0 END
 				ORDER BY started_at_ms DESC,id DESC
 			) AS retention_rank FROM gateway_request_timings WHERE user_id=?
-		) WHERE retention_rank>100)`, row.UserID); err != nil {
+		) WHERE retention_rank>100 AND id NOT IN (
+			SELECT id FROM gateway_log_pins WHERE until_ms>?
+		))`, row.UserID, time.Now().UnixMilli()); err != nil {
 		return err
 	}
 	return tx.Commit()

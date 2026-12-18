@@ -16,6 +16,7 @@ import (
 	"cliproxy-portal/internal/gateway"
 	"cliproxy-portal/internal/security"
 	"cliproxy-portal/internal/service"
+	"cliproxy-portal/internal/store"
 	"cliproxy-portal/internal/webui"
 )
 
@@ -187,8 +188,10 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 		}
 		return view
 	}
+	var timingID string
 	if s.Store != nil && e.PortalTimingID != "" {
 		if timing, err := s.Store.GatewayTimingByID(contextBackground(), e.PortalTimingID, e.APIKeyHash); err == nil {
+			timingID = timing.ID
 			if view.Client.Name == "" {
 				view.Client = requestClient(timing.UserAgent)
 			}
@@ -203,12 +206,13 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 		view.InputTokens, view.OutputTokens, view.CacheTokens = "—", "—", "—"
 		view.ReasoningTokens, view.TotalTokens = "—", "—"
 	}
-	if s.Store != nil && e.RequestID != "" && e.APIKeyHash != "" {
+	if s.Store != nil && timingID == "" && e.RequestID != "" && e.APIKeyHash != "" {
 		if timing, err := s.Store.GatewayTimingByCPARequest(contextBackground(), strings.ToLower(e.RequestID), strings.ToLower(e.APIKeyHash)); err == nil {
 			eventAt := time.UnixMilli(e.TimestampMS)
 			// Correlate by request ID and key, then validate the full measured
 			// interval. Long uploads must not be discarded by a fixed window.
 			if !eventAt.Before(timing.StartedAt.Add(-time.Second)) && !eventAt.After(timing.EndedAt.Add(5*time.Second)) {
+				timingID = timing.ID
 				if view.Client.Name == "" {
 					view.Client = requestClient(timing.UserAgent)
 				}
@@ -227,15 +231,44 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 			}
 		}
 	}
-	if s.CaptureVault != nil && e.RequestID != "" && e.APIKeyHash != "" {
-		if capture, err := s.Store.GatewayCaptureByCPARequest(contextBackground(), strings.ToLower(e.RequestID), strings.ToLower(e.APIKeyHash)); err == nil && capture.RequestContentType == gateway.StructuredCaptureContentType {
-			eventAt := time.UnixMilli(e.TimestampMS)
-			if delta := capture.CreatedAt.Sub(eventAt); delta > -10*time.Minute && delta < 10*time.Minute {
-				view.CaptureID = capture.ID
-			}
-		}
+	if s.Store != nil && s.CaptureVault != nil && e.RequestID != "" && e.APIKeyHash != "" {
+		s.linkRequestCapture(&view, e, timingID)
 	}
 	return view
+}
+
+func (s *Server) linkRequestCapture(view *webui.RequestView, e cpamp.EventRow, timingID string) {
+	ctx := contextBackground()
+	var capture store.GatewayCapture
+	var err error
+	if timingID != "" {
+		// The timing was already matched against the full measured interval.
+		// Its capture can predate the model event by more than ten minutes.
+		capture, err = s.Store.GatewayCaptureByID(ctx, timingID)
+	} else {
+		capture, err = s.Store.GatewayCaptureByCPARequest(ctx, strings.ToLower(e.RequestID), strings.ToLower(e.APIKeyHash))
+	}
+	if err != nil || capture.RequestContentType != gateway.StructuredCaptureContentType ||
+		!strings.EqualFold(capture.APIKeyHash, e.APIKeyHash) || !strings.EqualFold(capture.CPARequestID, e.RequestID) {
+		return
+	}
+	if timingID == "" {
+		at := time.UnixMilli(e.TimestampMS)
+		duration, sampleErr := s.Store.GatewayCaptureDuration(ctx, capture)
+		if sampleErr == nil {
+			end := capture.CreatedAt.Add(time.Duration(duration) * time.Millisecond)
+			if at.Before(capture.CreatedAt.Add(-time.Second)) || at.After(end.Add(5*time.Second)) {
+				return
+			}
+			if !e.Failed {
+				view.TotalLatency = fmt.Sprintf("%d ms", duration)
+				view.LatencyDetail = "服务器耗时：" + view.TotalLatency + "\n未保留分段耗时\n模型调用耗时：" + view.Latency
+			}
+		} else if delta := capture.CreatedAt.Sub(at); delta <= -10*time.Minute || delta >= 10*time.Minute {
+			return
+		}
+	}
+	view.CaptureID = capture.ID
 }
 
 // Some clients use spaces in the product name, e.g. Codex Desktop/0.172.0.

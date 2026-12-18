@@ -148,6 +148,10 @@ func (s *Store) migrate(ctx context.Context, registrationOpen bool) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_timings_request ON gateway_request_timings(cpa_request_id,api_key_hash,started_at_ms DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_timings_user ON gateway_request_timings(user_id,started_at_ms DESC)`,
+		`CREATE TABLE IF NOT EXISTS gateway_log_pins (
+			id TEXT PRIMARY KEY,
+			until_ms INTEGER NOT NULL
+		) WITHOUT ROWID`,
 		`CREATE TABLE IF NOT EXISTS gateway_timing_samples (
 			id TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL,

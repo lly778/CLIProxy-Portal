@@ -194,9 +194,9 @@ func (s *Store) DeleteGatewayCapturesExceptFormat(ctx context.Context, contentTy
 	return s.deleteGatewayCaptures(ctx, `SELECT id FROM gateway_captures WHERE request_content_type<>?`, contentType)
 }
 
-// DeleteExcessGatewayCaptures keeps the newest limit rows in each per-user
-// class: requests with a CPA request ID and requests without one. Unidentified
-// errors must not evict captures belonging to the visible CPAMP request log.
+// Keep the existing capture windows, plus the successful timing window.
+// A disconnected stream may already have saved its capture before its
+// final timing is known, so a capture's HTTP status alone is insufficient.
 func (s *Store) DeleteExcessGatewayCaptures(ctx context.Context, userID string, limit int) (GatewayCaptureDeletion, error) {
 	if limit < 0 {
 		limit = 0
@@ -206,7 +206,14 @@ func (s *Store) DeleteExcessGatewayCaptures(ctx context.Context, userID string, 
 			PARTITION BY CASE WHEN TRIM(cpa_request_id)='' THEN 0 ELSE 1 END
 			ORDER BY created_at_ms DESC,id DESC
 		) AS retention_rank FROM gateway_captures WHERE user_id=?
-	) WHERE retention_rank>?`, userID, limit)
+	) WHERE retention_rank>? AND (?=0 OR id NOT IN (
+		SELECT id FROM gateway_log_pins WHERE until_ms>?
+		UNION ALL
+		SELECT id FROM (
+			SELECT id FROM gateway_request_timings WHERE user_id=? AND `+successfulGatewayTiming+`
+			ORDER BY started_at_ms DESC,id DESC LIMIT ?
+		)
+	))`, userID, limit, limit, time.Now().UnixMilli(), userID, limit)
 }
 
 func (s *Store) deleteGatewayCaptures(ctx context.Context, query string, args ...any) (GatewayCaptureDeletion, error) {

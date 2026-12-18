@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cliproxy-portal/internal/cpamp"
+	"cliproxy-portal/internal/store"
 )
 
 // Supplement sanitized upstream metadata with local failures. Do not change
@@ -66,6 +67,20 @@ func (s *Server) supplementGatewayFailures(ctx context.Context, page cpamp.Event
 	sort.SliceStable(items, func(i, j int) bool { return items[i].TimestampMS > items[j].TimestampMS })
 	if len(items) > limit {
 		items = items[:limit]
+	}
+	if limit == 100 {
+		// Keep successful requests on the final page available through cache
+		// reuse and while the user opens a download after loading the page.
+		refs := make([]store.GatewayLogRef, 0, len(items))
+		for _, e := range items {
+			if !e.Failed && e.PortalResourceID == 0 && e.APIKeyHash != "" && (e.PortalTimingID != "" || e.RequestID != "") {
+				refs = append(refs, store.GatewayLogRef{LocalID: e.PortalTimingID, RequestID: strings.ToLower(e.RequestID), KeyHash: strings.ToLower(e.APIKeyHash)})
+			}
+		}
+		until := time.Now().Add(max(s.Cfg.UsageCacheTTL, 5*time.Minute))
+		if err := s.Store.ProtectGatewayLog(ctx, refs, until); err != nil && s.Logger != nil {
+			s.Logger.Warn("protect visible request details", "error", err)
+		}
 	}
 	if userID != "" {
 		s.fillRequestClients(ctx, userID, items)
