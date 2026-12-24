@@ -16,6 +16,7 @@ services:
       PORTAL_DATABASE_PATH: "/data/portal.db"
       PORTAL_RESOURCE_CGROUP_PATH: "/run/cliproxy-suite"
       PORTAL_HOST_METRICS_PATH: "${PORTAL_HOST_METRICS_PATH:-}"
+      PORTAL_HOST_LOG_METRICS_PATH: "${PORTAL_HOST_LOG_METRICS_PATH:-/data/host-log-metrics.json}"
       PORTAL_EXTERNAL_URL: "${PORTAL_EXTERNAL_URL:-http://localhost:18080}"
       CPA_API_BASE_URL: "${CPA_API_BASE_URL:-http://localhost:8317}"
       CPA_UPSTREAM_URL: "${CPA_UPSTREAM_URL:-}"
