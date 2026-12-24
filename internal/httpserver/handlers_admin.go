@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"cliproxy-portal/internal/cpamp"
+	"cliproxy-portal/internal/cpr"
 	"cliproxy-portal/internal/domain"
 	"cliproxy-portal/internal/security"
 	"cliproxy-portal/internal/service"
@@ -883,12 +884,54 @@ func (s *Server) adminIntegrationBackend(w http.ResponseWriter, r *http.Request)
 		s.errorPage(w, r, http.StatusServiceUnavailable, "codex-proxy-rs 尚未配置", nil)
 		return
 	}
-	if err := s.Store.SetIntegrationBackend(r.Context(), backend); err != nil {
-		s.errorPage(w, r, http.StatusInternalServerError, "保存接入后端失败", err)
+	if err := s.switchIntegrationBackend(r.Context(), backend); err != nil {
+		s.errorPage(w, r, http.StatusBadGateway, "切换接入后端失败", err)
 		return
 	}
 	s.audit(r, currentUser(r), "integration.backend.change", backend, "门户上游接入后端")
-	http.Redirect(w, r, "/admin/upstreams?msg="+url.QueryEscape("已切换到 "+map[string]string{store.IntegrationBackendCPAMP: "CPA / CPAMP", store.IntegrationBackendCPR: "codex-proxy-rs"}[backend]+"，门户重启后全部功能使用新后端"), http.StatusSeeOther)
+	http.Redirect(w, r, "/admin/upstreams?msg="+url.QueryEscape("已立即切换到 "+map[string]string{store.IntegrationBackendCPAMP: "CPA / CPAMP", store.IntegrationBackendCPR: "codex-proxy-rs"}[backend]), http.StatusSeeOther)
+}
+
+func (s *Server) switchIntegrationBackend(ctx context.Context, backend string) error {
+	s.backendMu.Lock()
+	defer s.backendMu.Unlock()
+	if s.Keys == nil {
+		return errors.New("门户 Key 服务未初始化")
+	}
+	current, currentErr := s.Store.IntegrationBackend(ctx)
+	if currentErr != nil {
+		current = store.IntegrationBackendCPAMP
+	}
+	upstream := s.Cfg.CPAUpstreamURL
+	var api cpamp.API = s.CPAMP
+	if backend == store.IntegrationBackendCPR {
+		if s.CPR == nil {
+			return errors.New("codex-proxy-rs 尚未配置")
+		}
+		upstream = s.Cfg.CPRBaseURL
+		api = cpr.NewAdapter(s.CPR)
+	}
+	if api == nil {
+		return errors.New("目标接入后端未初始化")
+	}
+	if s.Gateway != nil {
+		if err := s.Gateway.SetUpstream(upstream); err != nil {
+			return err
+		}
+	}
+	if err := s.Store.SetIntegrationBackend(ctx, backend); err != nil {
+		if s.Gateway != nil {
+			rollback := s.Cfg.CPAUpstreamURL
+			if current == store.IntegrationBackendCPR {
+				rollback = s.Cfg.CPRBaseURL
+			}
+			_ = s.Gateway.SetUpstream(rollback)
+		}
+		return err
+	}
+	s.Keys.CPAMP = api
+	s.Keys.InvalidateUpstreamReadCache()
+	return nil
 }
 
 func (s *Server) adminCPRAccountStatus(w http.ResponseWriter, r *http.Request) {

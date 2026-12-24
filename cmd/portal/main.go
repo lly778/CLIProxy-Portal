@@ -288,6 +288,7 @@ func serve(cfg config.Config, st *store.Store) error {
 		}
 		captureVault = vault
 		captureGateway = proxy
+		app.SetGateway(proxy)
 		proxy.Resources = app.Resources
 		proxy.AGY = keys.AGY
 		if proxy.AGY != nil {

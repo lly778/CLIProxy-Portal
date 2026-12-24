@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"cliproxy-portal/internal/config"
+	"cliproxy-portal/internal/cpamp"
 	"cliproxy-portal/internal/cpr"
 	"cliproxy-portal/internal/domain"
 	"cliproxy-portal/internal/gateway"
@@ -36,16 +37,21 @@ type Server struct {
 	Secret       []byte
 	Logger       *slog.Logger
 	CPR          *cpr.Client
+	CPAMP        cpamp.API
 	CaptureVault *gateway.Vault
+	Gateway      *gateway.Gateway
 	Resources    *resourcecontrol.Controller
 	limit        *limiter
 	systemMu     sync.RWMutex
 	systemChecks systemCheckSnapshot
 	backupMu     sync.Mutex
+	backendMu    sync.Mutex
 	presetViews  presetViewsCache
 }
 
 func (s *Server) SetCPR(client *cpr.Client) { s.CPR = client }
+
+func (s *Server) SetGateway(value *gateway.Gateway) { s.Gateway = value }
 
 func New(cfg config.Config, st *store.Store, accounts *service.Accounts, keys *service.Keys, secret []byte, logger *slog.Logger) (*Server, error) {
 	if keys != nil && cfg.TimeZone != nil {
@@ -62,7 +68,11 @@ func New(cfg config.Config, st *store.Store, accounts *service.Accounts, keys *s
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Cfg: cfg, Store: st, Accounts: accounts, Keys: keys, UI: ui, Secret: secret, Logger: logger, limit: newLimiter(), Resources: resourcecontrol.NewController(p, cfg.ResourceCgroupPath)}
+	var defaultCPAMP cpamp.API
+	if keys != nil {
+		defaultCPAMP = keys.CPAMP
+	}
+	s := &Server{Cfg: cfg, Store: st, Accounts: accounts, Keys: keys, CPAMP: defaultCPAMP, UI: ui, Secret: secret, Logger: logger, limit: newLimiter(), Resources: resourcecontrol.NewController(p, cfg.ResourceCgroupPath)}
 	s.Resources.SetEventSink(s.resourceAudit)
 	s.Resources.SetHostMetricsPath(cfg.HostMetricsPath)
 	historyScope := ""
