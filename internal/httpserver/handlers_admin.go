@@ -867,7 +867,7 @@ func (s *Server) adminIntegrationBackend(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.audit(r, currentUser(r), "integration.backend.change", backend, "门户上游接入后端")
-	http.Redirect(w, r, "/admin/upstreams?msg="+url.QueryEscape("已切换到 "+map[string]string{store.IntegrationBackendCPAMP: "CPA / CPAMP", store.IntegrationBackendCPR: "codex-proxy-rs"}[backend]+"，网关将在门户重启后使用新后端"), http.StatusSeeOther)
+	http.Redirect(w, r, "/admin/upstreams?msg="+url.QueryEscape("已切换到 "+map[string]string{store.IntegrationBackendCPAMP: "CPA / CPAMP", store.IntegrationBackendCPR: "codex-proxy-rs"}[backend]+"，门户重启后全部功能使用新后端"), http.StatusSeeOther)
 }
 
 func (s *Server) adminCPRAccountStatus(w http.ResponseWriter, r *http.Request) {
