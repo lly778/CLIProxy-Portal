@@ -1,15 +1,31 @@
 {{define "content"}}
 <div>
-<div class="page-head upstream-page-head"><div><span class="eyebrow">管理中心</span><h1>上游管理</h1><p class="muted">管理上游凭证、模型启停及用户侧别名。已在 CPA 配置的第三方模型可一起设置。</p></div><div class="filter-inline upstream-header-actions"><form method="post" action="/admin/upstreams/refresh" class="inline-form" data-upstream-config-refresh><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="channel" value="{{.Channel}}"><button class="button secondary" type="submit">刷新配置</button></form><form method="post" action="/quota/refresh" class="inline-form" data-upstream-quota-refresh data-refresh-running="{{.QuotaRefreshRunning}}" data-refresh-next="{{.QuotaRefreshNext}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="next" value="/admin/upstreams"><button class="button secondary" type="submit" {{if .QuotaRefreshDisabled}}disabled{{end}}>{{.QuotaRefreshLabel}}</button></form></div></div>
+<div class="page-head upstream-page-head"><div><span class="eyebrow">管理中心</span><h1>上游管理</h1><p class="muted">选择接入后端，并在门户中管理对应的账号、额度、Key 和模型。</p></div><div class="filter-inline upstream-header-actions"><form method="post" action="/admin/upstreams/backend" class="inline-form"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><label class="muted small" for="integration-backend">接入后端</label><select id="integration-backend" name="backend" onchange="this.form.submit()"><option value="cpamp" {{if eq .IntegrationBackend "cpamp"}}selected{{end}}>CPA / CPAMP</option><option value="cpr" {{if eq .IntegrationBackend "cpr"}}selected{{end}}>codex-proxy-rs</option></select></form>{{if ne .IntegrationBackend "cpr"}}<form method="post" action="/admin/upstreams/refresh" class="inline-form" data-upstream-config-refresh><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="channel" value="{{.Channel}}"><button class="button secondary" type="submit">刷新配置</button></form><form method="post" action="/quota/refresh" class="inline-form" data-upstream-quota-refresh data-refresh-running="{{.QuotaRefreshRunning}}" data-refresh-next="{{.QuotaRefreshNext}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="next" value="/admin/upstreams"><button class="button secondary" type="submit" {{if .QuotaRefreshDisabled}}disabled{{end}}>{{.QuotaRefreshLabel}}</button></form>{{end}}</div></div>
 <div class="alert {{.QuotaRefreshKind}}" role="status" aria-live="polite" data-upstream-quota-refresh-status data-refresh-kind="{{.QuotaRefreshKind}}" {{if not .QuotaRefreshMessage}}hidden{{end}}>{{.QuotaRefreshMessage}}</div>
 <script src="/static/upstream-quota-refresh.js?v={{assetVersion "upstream-quota-refresh.js"}}" defer></script>
-{{if .ChannelPanels}}{{range .ChannelPanels}}
+{{if eq .IntegrationBackend "cpr"}}{{template "cpr-management" .}}{{else}}{{if .ChannelPanels}}{{range .ChannelPanels}}
 {{if and (ne .Channel "agy") (not .HideChannel)}}<div class="section-gap">{{template "upstream-credentials" .}}</div>{{end}}
 {{end}}{{else}}{{if and (ne .Channel "agy") (not .HideChannel)}}<div class="section-gap">{{template "upstream-credentials" .}}</div>{{end}}{{end}}
 {{template "agy-settings" .}}
 {{template "upstream-presets" .}}
 {{template "client-model-settings" .}}
+{{end}}
 </div>
+{{end}}
+
+{{define "cpr-management"}}
+<section class="card upstream-card section-gap" id="cpr-management">
+  <div class="section-head compact"><div><h2>codex-proxy-rs 管理</h2><p class="muted small">当前门户已接入 CPR，可在这里管理 CPR 账号、额度和客户端 Key。</p></div>{{if .CPR.BaseURL}}<a class="button secondary" href="{{.CPR.BaseURL}}/" target="_blank" rel="noopener noreferrer">打开 CPR 控制台</a>{{end}}</div>
+  {{if .CPR.Error}}<div class="alert danger" role="alert">{{.CPR.Error}}</div>{{end}}
+  <div class="section-head compact"><div><h3>上游账号</h3><p class="muted small">{{len .CPR.Accounts}} 个账号</p></div></div>
+  <div class="upstream-list">{{range .CPR.Accounts}}<article class="upstream-row upstream-row-grouped">
+    <div class="upstream-identity"><span class="upstream-icon" aria-hidden="true">{{if eq .Provider "codex"}}C{{else}}A{{end}}</span><div class="upstream-main"><strong>{{if .Email}}{{.Email}}{{else}}{{.Name}}{{end}}</strong><span class="muted">{{.Provider}}</span><small class="muted mono">{{.ID}}</small></div></div>
+    <div class="upstream-account-quotas upstream-account-quota-groups">{{range .Quotas}}{{template "upstream-account-quota-row" .}}{{else}}<span class="muted small">暂无额度数据</span>{{end}}</div>
+    <div class="upstream-actions"><span class="badge {{if .Enabled}}success{{else}}danger{{end}}">{{.StatusLabel}}</span><form method="post" action="/admin/cpr/accounts/{{.ID}}/quota" class="inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button class="button secondary" type="submit">刷新额度</button></form><form method="post" action="/admin/cpr/accounts/{{.ID}}/status" class="inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="enabled" value="{{if .Enabled}}false{{else}}true{{end}}"><button class="button {{if .Enabled}}danger-outline{{else}}secondary{{end}}" type="submit">{{if .Enabled}}停用{{else}}启用{{end}}</button></form></div>
+  </article>{{else}}<div class="empty-state"><strong>暂无 CPR 上游账号</strong><p>请先在 CPR 控制台导入账号凭证。</p></div>{{end}}</div>
+  <div class="section-head compact section-gap"><div><h3>客户端 Key</h3><p class="muted small">{{.CPR.TotalKeys}} 个 Key，状态与 CPR 实时同步。</p></div></div>
+  <div class="upstream-list">{{range .CPR.Keys}}<article class="upstream-row"><div class="upstream-identity"><span class="upstream-icon" aria-hidden="true">K</span><div class="upstream-main"><strong>{{.Name}}</strong><span class="muted">{{.Label}}</span><small class="muted mono">{{.Prefix}}</small></div></div><div class="upstream-actions"><span class="badge {{if .Enabled}}success{{else}}danger{{end}}">{{if .Enabled}}已启用{{else}}已停用{{end}}</span><form method="post" action="/admin/cpr/keys/{{.ID}}/status" class="inline-form"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="enabled" value="{{if .Enabled}}false{{else}}true{{end}}"><button class="button {{if .Enabled}}danger-outline{{else}}secondary{{end}}" type="submit">{{if .Enabled}}停用{{else}}启用{{end}}</button></form></div></article>{{else}}<div class="empty-state"><strong>暂无 CPR 客户端 Key</strong></div>{{end}}</div>
+</section>
 {{end}}
 
 {{define "agy-settings"}}

@@ -560,18 +560,21 @@ type UpstreamAccountQuotaView struct {
 }
 
 type AdminUpstreamsView struct {
-	QuotaRefreshLabel    string
-	QuotaRefreshMessage  string
-	QuotaRefreshKind     string
-	QuotaRefreshRunning  bool
-	QuotaRefreshDisabled bool
-	QuotaRefreshNext     int64
-	HideChannel          bool
-	AGYConfigured        bool
-	AGY                  agy.Settings
-	AGYError             string
-	AGYAccount           UpstreamAccountView
-	AGYLoggedIn          bool
+	IntegrationBackend      string
+	IntegrationBackendLabel string
+	CPR                     *CPRView
+	QuotaRefreshLabel       string
+	QuotaRefreshMessage     string
+	QuotaRefreshKind        string
+	QuotaRefreshRunning     bool
+	QuotaRefreshDisabled    bool
+	QuotaRefreshNext        int64
+	HideChannel             bool
+	AGYConfigured           bool
+	AGY                     agy.Settings
+	AGYError                string
+	AGYAccount              UpstreamAccountView
+	AGYLoggedIn             bool
 	LayoutView
 	ClientModels                  ClientModelsView
 	Channel                       string
@@ -597,6 +600,38 @@ type AdminUpstreamsView struct {
 	QuotaError                    string
 	Enabled                       int
 	Disabled                      int
+}
+
+// CPRView is the portal's compatibility view over codex-proxy-rs. The full
+// CPR console remains available through its external URL, while these rows
+// keep the common account, quota and client-key operations in this portal.
+type CPRView struct {
+	BaseURL    string
+	Error      string
+	Accounts   []CPRAccountView
+	Keys       []CPRKeyView
+	TotalKeys  int
+	UsageTotal string
+}
+
+type CPRAccountView struct {
+	ID          string
+	Name        string
+	Email       string
+	Provider    string
+	Status      string
+	StatusLabel string
+	Enabled     bool
+	Quotas      []UpstreamAccountQuotaView
+}
+
+type CPRKeyView struct {
+	ID       string
+	Name     string
+	Label    string
+	Prefix   string
+	Enabled  bool
+	LastUsed string
 }
 
 type ClientModelsView struct {

@@ -181,6 +181,9 @@ func (k *Keys) readClientModelCatalog(ctx context.Context) ([]ClientCatalogModel
 	if agyErr != nil {
 		return nil, agyErr
 	}
+	if k.Store == nil {
+		return models, nil
+	}
 	agySettings, err := k.Store.AGYSettings(ctx)
 	if err != nil {
 		return nil, err

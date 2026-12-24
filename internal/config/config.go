@@ -26,6 +26,9 @@ type Config struct {
 	HostMetricsPath     string
 	CPAMPBaseURL        string
 	CPAMPAdminKeyFile   string
+	CPRBaseURL          string
+	CPRExternalURL      string
+	CPRAdminKeyFile     string
 	AppSecretFile       string
 	BackupStateDir      string
 	CookieName          string
@@ -59,6 +62,9 @@ func Load() (Config, error) {
 		HostMetricsPath:     strings.TrimSpace(os.Getenv("PORTAL_HOST_METRICS_PATH")),
 		CPAMPBaseURL:        strings.TrimRight(env("CPAMP_BASE_URL", "http://cpa-manager-plus:18317"), "/"),
 		CPAMPAdminKeyFile:   env("CPAMP_ADMIN_KEY_FILE", "/run/secrets/cpamp_admin_key"),
+		CPRBaseURL:          strings.TrimRight(strings.TrimSpace(os.Getenv("CPR_BASE_URL")), "/"),
+		CPRExternalURL:      strings.TrimRight(strings.TrimSpace(os.Getenv("CPR_EXTERNAL_URL")), "/"),
+		CPRAdminKeyFile:     env("CPR_ADMIN_KEY_FILE", "/run/secrets/cpr_admin_key"),
 		AppSecretFile:       env("PORTAL_APP_SECRET_FILE", "/run/secrets/portal_app_secret"),
 		CookieName:          env("PORTAL_COOKIE_NAME", "cliproxy_portal_session"),
 		TimeZone:            loc,

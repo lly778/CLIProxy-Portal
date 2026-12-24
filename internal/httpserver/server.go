@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"cliproxy-portal/internal/config"
+	"cliproxy-portal/internal/cpr"
 	"cliproxy-portal/internal/domain"
 	"cliproxy-portal/internal/gateway"
 	"cliproxy-portal/internal/resourcecontrol"
@@ -34,6 +35,7 @@ type Server struct {
 	UI           *webui.Renderer
 	Secret       []byte
 	Logger       *slog.Logger
+	CPR          *cpr.Client
 	CaptureVault *gateway.Vault
 	Resources    *resourcecontrol.Controller
 	limit        *limiter
@@ -42,6 +44,8 @@ type Server struct {
 	backupMu     sync.Mutex
 	presetViews  presetViewsCache
 }
+
+func (s *Server) SetCPR(client *cpr.Client) { s.CPR = client }
 
 func New(cfg config.Config, st *store.Store, accounts *service.Accounts, keys *service.Keys, secret []byte, logger *slog.Logger) (*Server, error) {
 	if keys != nil && cfg.TimeZone != nil {
@@ -124,6 +128,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/approvals", s.withAdmin(s.adminApprovals))
 	mux.HandleFunc("GET /admin/admins", s.withAdmin(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
 	mux.HandleFunc("GET /admin/upstreams", s.withAdmin(s.adminUpstreams))
+	mux.HandleFunc("POST /admin/upstreams/backend", s.withAdmin(s.adminIntegrationBackend))
+	mux.HandleFunc("POST /admin/cpr/accounts/{id}/status", s.withAdmin(s.adminCPRAccountStatus))
+	mux.HandleFunc("POST /admin/cpr/accounts/{id}/quota", s.withAdmin(s.adminCPRAccountQuota))
+	mux.HandleFunc("POST /admin/cpr/keys/{id}/status", s.withAdmin(s.adminCPRKeyStatus))
 	mux.HandleFunc("POST /admin/upstreams/agy/account/login", s.withAdmin(s.adminAGYAccountStart))
 	mux.HandleFunc("POST /admin/upstreams/agy/account/finish", s.withAdmin(s.adminAGYAccountFinish))
 	mux.HandleFunc("POST /admin/upstreams/agy/account/cancel", s.withAdmin(s.adminAGYAccountCancel))
