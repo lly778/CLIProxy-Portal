@@ -251,6 +251,7 @@ func serve(cfg config.Config, st *store.Store) error {
 		app.SetCPR(cprClient)
 		if backend, backendErr := st.IntegrationBackend(context.Background()); backendErr == nil && backend == store.IntegrationBackendCPR {
 			keys.CPR = cprClient
+			keys.CPAMP = cpr.NewAdapter(cprClient)
 		}
 	}
 	if keys.AGY != nil {

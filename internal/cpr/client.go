@@ -152,6 +152,12 @@ type clientKeyReveal struct {
 	PlaintextKey string `json:"plaintextKey"`
 }
 
+func (c *Client) RevealClientKey(ctx context.Context, id string) (string, error) {
+	var revealed clientKeyReveal
+	err := c.request(ctx, http.MethodGet, "/api/admin/client-keys/reveal", url.Values{"id": []string{id}}, nil, &revealed)
+	return revealed.PlaintextKey, err
+}
+
 func (c *Client) ListClientKeys(ctx context.Context) (ClientKeyPage, error) {
 	var page ClientKeyPage
 	q := url.Values{"limit": []string{"1000"}}
@@ -192,11 +198,11 @@ func (c *Client) RemoveClientKeyBySecret(ctx context.Context, secret string) err
 	}
 	hash := hashKey(secret)
 	for _, key := range page.Items {
-		var revealed clientKeyReveal
-		if err := c.request(ctx, http.MethodGet, "/api/admin/client-keys/reveal", url.Values{"id": []string{key.ID}}, nil, &revealed); err != nil {
+		revealed, err := c.RevealClientKey(ctx, key.ID)
+		if err != nil {
 			continue
 		}
-		if hashKey(revealed.PlaintextKey) == hash {
+		if hashKey(revealed) == hash {
 			return c.DeleteClientKey(ctx, key.ID)
 		}
 	}
