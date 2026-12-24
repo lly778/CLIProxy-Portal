@@ -474,7 +474,7 @@ func (k *Keys) Issue(ctx context.Context, user domain.User) (string, domain.APIK
 	if err = k.CPAMP.AddAPIKey(ctx, secret); err != nil {
 		return "", domain.APIKey{}, err
 	}
-	if k.CPR != nil {
+	if k.CPR != nil && !usesCPRBackend(k.CPAMP) {
 		if err = k.CPR.CreateClientKey(ctx, secret, alias); err != nil {
 			_ = k.CPAMP.RemoveAPIKey(ctx, secret)
 			return "", domain.APIKey{}, fmt.Errorf("写入 CPR Key 失败: %w", err)
@@ -514,7 +514,7 @@ func (k *Keys) Revoke(ctx context.Context, user domain.User) (bool, error) {
 	if err = k.CPAMP.RemoveAPIKey(ctx, raw); err != nil {
 		return true, err
 	}
-	if k.CPR != nil {
+	if k.CPR != nil && !usesCPRBackend(k.CPAMP) {
 		if err := k.CPR.RemoveClientKeyBySecret(ctx, raw); err != nil {
 			return true, fmt.Errorf("删除 CPR Key 失败: %w", err)
 		}
@@ -527,6 +527,11 @@ func (k *Keys) Revoke(ctx context.Context, user domain.User) (bool, error) {
 	}
 	_ = k.Store.DeleteModelTestResults(ctx, user.ID)
 	return false, nil
+}
+
+func usesCPRBackend(api cpamp.API) bool {
+	marker, ok := api.(interface{ UsesCPR() bool })
+	return ok && marker.UsesCPR()
 }
 
 var errKeyMissing = errors.New("key no longer exists in CPA")

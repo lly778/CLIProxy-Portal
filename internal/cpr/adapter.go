@@ -22,6 +22,8 @@ type Adapter struct {
 
 func NewAdapter(client *Client) *Adapter { return &Adapter{Client: client} }
 
+func (*Adapter) UsesCPR() bool { return true }
+
 func (a *Adapter) Health(context.Context) (cpamp.HealthResponse, error) {
 	if a == nil || a.Client == nil {
 		return cpamp.HealthResponse{}, errors.New("cpr adapter is not configured")
