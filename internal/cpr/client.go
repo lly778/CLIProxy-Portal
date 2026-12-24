@@ -184,10 +184,10 @@ type ClientKeyWrite struct {
 // portal-managed sections. Raw deliberately keeps fields unknown to the portal
 // intact across an update.
 type RuntimeSettings struct {
-	Raw                    map[string]any
-	ConfigRevision         string
-	RotationStrategy       string
-	ModelMappings          map[string]string
+	Raw                     map[string]any
+	ConfigRevision          string
+	RotationStrategy        string
+	ModelMappings           map[string]string
 	ProviderRequestProfiles map[string]map[string]any
 }
 
@@ -465,7 +465,7 @@ type CodexReasoningLevel struct {
 type CodexModel struct {
 	Slug                     string                `json:"slug"`
 	DisplayName              string                `json:"display_name"`
-	DefaultReasoningLevel   string                `json:"default_reasoning_level"`
+	DefaultReasoningLevel    string                `json:"default_reasoning_level"`
 	SupportedReasoningLevels []CodexReasoningLevel `json:"supported_reasoning_levels"`
 }
 
