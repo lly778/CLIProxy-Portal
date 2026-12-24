@@ -179,6 +179,84 @@ type ClientKeyWrite struct {
 	ProviderRequestProfileOverrides map[string]any `json:"providerRequestProfileOverrides"`
 }
 
+// RuntimeSettings is the complete CPR gateway settings document. CPR replaces
+// this document atomically, so callers must read it before changing one of the
+// portal-managed sections. Raw deliberately keeps fields unknown to the portal
+// intact across an update.
+type RuntimeSettings struct {
+	Raw                    map[string]any
+	ConfigRevision         string
+	RotationStrategy       string
+	ModelMappings          map[string]string
+	ProviderRequestProfiles map[string]map[string]any
+}
+
+func (c *Client) GetRuntimeSettings(ctx context.Context) (RuntimeSettings, error) {
+	var raw map[string]any
+	if err := c.request(ctx, http.MethodGet, "/api/admin/settings", nil, nil, &raw); err != nil {
+		return RuntimeSettings{}, err
+	}
+	return decodeRuntimeSettings(raw), nil
+}
+
+func (c *Client) UpdateRuntimeSettings(ctx context.Context, settings RuntimeSettings) error {
+	if settings.Raw == nil {
+		return errors.New("cpr runtime settings are empty")
+	}
+	return c.request(ctx, http.MethodPost, "/api/admin/settings/update", nil, settings.Raw, nil)
+}
+
+func decodeRuntimeSettings(raw map[string]any) RuntimeSettings {
+	settings := RuntimeSettings{Raw: raw, ModelMappings: map[string]string{}, ProviderRequestProfiles: map[string]map[string]any{}}
+	settings.ConfigRevision = jsonString(raw["configRevision"])
+	settings.RotationStrategy = jsonString(raw["rotationStrategy"])
+	if values, ok := raw["modelMappings"].(map[string]any); ok {
+		for key, value := range values {
+			if mapped := strings.TrimSpace(jsonString(value)); mapped != "" {
+				settings.ModelMappings[key] = mapped
+			}
+		}
+	}
+	if values, ok := raw["providerRequestProfiles"].(map[string]any); ok {
+		for provider, value := range values {
+			if profile, ok := value.(map[string]any); ok {
+				settings.ProviderRequestProfiles[provider] = profile
+			}
+		}
+	}
+	return settings
+}
+
+func (s *RuntimeSettings) SetModelMappings(values map[string]string) {
+	if s == nil {
+		return
+	}
+	if s.Raw == nil {
+		s.Raw = map[string]any{}
+	}
+	mappings := make(map[string]any, len(values))
+	for key, value := range values {
+		mappings[key] = value
+	}
+	s.Raw["modelMappings"] = mappings
+	s.ModelMappings = values
+}
+
+func (s *RuntimeSettings) SetProviderRequestProfiles(values map[string]map[string]any) {
+	if s == nil {
+		return
+	}
+	if s.Raw == nil {
+		s.Raw = map[string]any{}
+	}
+	profiles := make(map[string]any, len(values))
+	for provider, profile := range values {
+		profiles[provider] = profile
+	}
+	s.Raw["providerRequestProfiles"] = profiles
+	s.ProviderRequestProfiles = values
+}
+
 func (c *Client) CreateClientKey(ctx context.Context, key, name string) error {
 	p := ClientKeyWrite{CustomKey: key, Name: name, Label: "CPA 门户", GroupIDs: []string{}, PeerSharing: map[string]any{"enabled": false, "sharePool": false, "shareQuota": false, "sharePlans": false}, ProviderRequestProfileOverrides: map[string]any{}}
 	return c.request(ctx, http.MethodPost, "/api/admin/client-keys/create", nil, p, nil)
@@ -377,6 +455,74 @@ func (c *Client) ListModels(ctx context.Context, key string) (cpamp.ModelListRes
 		return out, err
 	}
 	return out, nil
+}
+
+type CodexReasoningLevel struct {
+	Effort      string `json:"effort"`
+	Description string `json:"description"`
+}
+
+type CodexModel struct {
+	Slug                     string                `json:"slug"`
+	DisplayName              string                `json:"display_name"`
+	DefaultReasoningLevel   string                `json:"default_reasoning_level"`
+	SupportedReasoningLevels []CodexReasoningLevel `json:"supported_reasoning_levels"`
+}
+
+type CodexModelCatalog struct {
+	Models []CodexModel `json:"models"`
+}
+
+// ListCodexModels reads CPR's client-aware Codex catalog. The catalog carries
+// the reasoning levels advertised by CPR, which is richer than /v1/models.
+func (c *Client) ListCodexModels(ctx context.Context, key, clientVersion string) (CodexModelCatalog, error) {
+	var out CodexModelCatalog
+	if strings.TrimSpace(key) == "" {
+		return out, errors.New("cpr model API key is empty")
+	}
+	u := *c.baseURL
+	u.Path = strings.TrimRight(c.baseURL.Path, "/") + "/v1/models"
+	q := url.Values{}
+	if strings.TrimSpace(clientVersion) != "" {
+		q.Set("client_version", clientVersion)
+	}
+	u.RawQuery = q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return out, err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return out, fmt.Errorf("cpr codex model catalog failed with HTTP %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseSize)).Decode(&out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func jsonString(value any) string {
+	switch value := value.(type) {
+	case string:
+		return value
+	case json.Number:
+		return value.String()
+	case float64:
+		return strconv.FormatInt(int64(value), 10)
+	case float32:
+		return strconv.FormatInt(int64(value), 10)
+	case int:
+		return strconv.Itoa(value)
+	case int64:
+		return strconv.FormatInt(value, 10)
+	default:
+		return ""
+	}
 }
 
 func hashKey(key string) string { sum := sha256.Sum256([]byte(key)); return hex.EncodeToString(sum[:]) }

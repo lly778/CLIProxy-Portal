@@ -132,6 +132,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/cpr/accounts/{id}/status", s.withAdmin(s.adminCPRAccountStatus))
 	mux.HandleFunc("POST /admin/cpr/accounts/{id}/quota", s.withAdmin(s.adminCPRAccountQuota))
 	mux.HandleFunc("POST /admin/cpr/keys/{id}/status", s.withAdmin(s.adminCPRKeyStatus))
+	mux.HandleFunc("POST /admin/cpr/settings", s.withAdmin(s.adminCPRSettings))
 	mux.HandleFunc("POST /admin/upstreams/agy/account/login", s.withAdmin(s.adminAGYAccountStart))
 	mux.HandleFunc("POST /admin/upstreams/agy/account/finish", s.withAdmin(s.adminAGYAccountFinish))
 	mux.HandleFunc("POST /admin/upstreams/agy/account/cancel", s.withAdmin(s.adminAGYAccountCancel))

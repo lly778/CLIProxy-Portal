@@ -836,6 +836,27 @@ func (s *Server) adminCPRView(r *http.Request) webui.AdminUpstreamsView {
 			v.CPR.Keys = append(v.CPR.Keys, webui.CPRKeyView{ID: key.ID, Name: key.Name, Label: key.Label, Prefix: key.Prefix, Enabled: key.Enabled, LastUsed: key.LastUsedAt})
 		}
 	}
+	settings, settingsErr := s.CPR.GetRuntimeSettings(ctx)
+	if settingsErr != nil {
+		v.CPR.SettingsError = "CPR 模型与提供商配置暂时不可用"
+		s.Logger.Warn("get CPR runtime settings", "error", settingsErr)
+	} else {
+		v.CPR.SettingsRevision = settings.ConfigRevision
+		v.CPR.RotationStrategy = settings.RotationStrategy
+		for requested, upstream := range settings.ModelMappings {
+			v.CPR.ModelMappings = append(v.CPR.ModelMappings, webui.CPRModelMappingView{Requested: requested, Upstream: upstream})
+		}
+		sort.Slice(v.CPR.ModelMappings, func(i, j int) bool { return v.CPR.ModelMappings[i].Requested < v.CPR.ModelMappings[j].Requested })
+		for provider, profile := range settings.ProviderRequestProfiles {
+			data, marshalErr := json.Marshal(profile)
+			if marshalErr != nil {
+				continue
+			}
+			v.CPR.ProviderProfiles = append(v.CPR.ProviderProfiles, webui.CPRProviderProfileView{Provider: provider, JSON: string(data)})
+		}
+		sort.Slice(v.CPR.ProviderProfiles, func(i, j int) bool { return v.CPR.ProviderProfiles[i].Provider < v.CPR.ProviderProfiles[j].Provider })
+	}
+	s.loadClientModelView(r, &v)
 	return v
 }
 
@@ -920,6 +941,84 @@ func (s *Server) adminCPRKeyStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, currentUser(r), "cpr.client_key.status", r.PathValue("id"), strconv.FormatBool(enabled))
 	http.Redirect(w, r, "/admin/upstreams?msg="+url.QueryEscape("CPR Key 状态已更新"), http.StatusSeeOther)
+}
+
+func (s *Server) adminCPRSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.verifyCSRF(r) {
+		s.errorPage(w, r, http.StatusForbidden, "请求已失效", nil)
+		return
+	}
+	if s.CPR == nil {
+		s.errorPage(w, r, http.StatusServiceUnavailable, "codex-proxy-rs 尚未配置", nil)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	if err := r.ParseForm(); err != nil {
+		s.errorPage(w, r, http.StatusBadRequest, "CPR 配置表单无效或过大", nil)
+		return
+	}
+	settings, err := s.CPR.GetRuntimeSettings(r.Context())
+	if err != nil {
+		s.errorPage(w, r, http.StatusBadGateway, "读取 CPR 配置失败，未保存", err)
+		return
+	}
+	mappings := map[string]string{}
+	requested := r.PostForm["model_requested"]
+	upstream := r.PostForm["model_upstream"]
+	if len(requested) != len(upstream) {
+		s.errorPage(w, r, http.StatusBadRequest, "模型映射表单不完整", nil)
+		return
+	}
+	for i := range requested {
+		key, value := strings.TrimSpace(requested[i]), strings.TrimSpace(upstream[i])
+		if key == "" && value == "" {
+			continue
+		}
+		if !domain.ValidClientModelID(key) || !domain.ValidClientModelID(value) {
+			s.errorPage(w, r, http.StatusBadRequest, "模型映射名称无效", nil)
+			return
+		}
+		if _, exists := mappings[key]; exists {
+			s.errorPage(w, r, http.StatusBadRequest, "模型映射重复", nil)
+			return
+		}
+		mappings[key] = value
+	}
+	profiles := map[string]map[string]any{}
+	providers := r.PostForm["provider_name"]
+	profileJSON := r.PostForm["provider_json"]
+	if len(providers) != len(profileJSON) {
+		s.errorPage(w, r, http.StatusBadRequest, "提供商配置表单不完整", nil)
+		return
+	}
+	for i := range providers {
+		provider := strings.TrimSpace(providers[i])
+		text := strings.TrimSpace(profileJSON[i])
+		if provider == "" && text == "" {
+			continue
+		}
+		if !domain.ValidClientModelID(provider) {
+			s.errorPage(w, r, http.StatusBadRequest, "提供商名称无效", nil)
+			return
+		}
+		if text == "" {
+			continue
+		}
+		var profile map[string]any
+		if err := json.Unmarshal([]byte(text), &profile); err != nil || profile == nil {
+			s.errorPage(w, r, http.StatusBadRequest, "提供商配置必须是 JSON 对象", nil)
+			return
+		}
+		profiles[provider] = profile
+	}
+	settings.SetModelMappings(mappings)
+	settings.SetProviderRequestProfiles(profiles)
+	if err := s.CPR.UpdateRuntimeSettings(r.Context(), settings); err != nil {
+		s.errorPage(w, r, http.StatusBadGateway, "保存 CPR 配置失败", err)
+		return
+	}
+	s.audit(r, currentUser(r), "cpr.settings.update", "runtime", fmt.Sprintf("%d 个模型映射，%d 个提供商配置", len(mappings), len(profiles)))
+	http.Redirect(w, r, "/admin/upstreams?msg="+url.QueryEscape("CPR 模型映射与提供商配置已保存"), http.StatusSeeOther)
 }
 
 func (s *Server) compatibleModelPanels(r *http.Request) []webui.AdminUpstreamsView {

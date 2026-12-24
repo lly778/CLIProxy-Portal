@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"cliproxy-portal/internal/cpamp"
+	"cliproxy-portal/internal/domain"
 )
 
 // Adapter exposes the common CPAMP surface backed by codex-proxy-rs. It lets
@@ -263,25 +264,93 @@ func (a *Adapter) ListAuthFileModels(ctx context.Context, _ cpamp.AuthFile) ([]c
 	return value.Data, err
 }
 func (a *Adapter) ListOAuthModelDefinitions(ctx context.Context, _ string) ([]cpamp.OAuthModelDefinition, error) {
+	keys, err := a.ListAPIKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) > 0 {
+		catalog, catalogErr := a.Client.ListCodexModels(ctx, keys[0], "0.167.0")
+		if catalogErr == nil && len(catalog.Models) > 0 {
+			out := make([]cpamp.OAuthModelDefinition, 0, len(catalog.Models))
+			for _, model := range catalog.Models {
+				id := strings.TrimSpace(model.Slug)
+				if !domain.ValidClientModelID(id) {
+					continue
+				}
+				definition := cpamp.OAuthModelDefinition{ID: id, DisplayName: firstString(model.DisplayName, id)}
+				for _, level := range model.SupportedReasoningLevels {
+					effort := strings.ToLower(strings.TrimSpace(level.Effort))
+					if effort != "" && !containsString(definition.ThinkingLevels, effort) {
+						definition.ThinkingLevels = append(definition.ThinkingLevels, effort)
+					}
+				}
+				out = append(out, definition)
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+		}
+	}
 	value, err := a.ListModels(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]cpamp.OAuthModelDefinition, 0, len(value.Data))
 	for _, model := range value.Data {
-		out = append(out, cpamp.OAuthModelDefinition{ID: model.ID, DisplayName: model.ID})
+		if domain.ValidClientModelID(model.ID) {
+			out = append(out, cpamp.OAuthModelDefinition{ID: model.ID, DisplayName: model.ID})
+		}
 	}
 	return out, nil
 }
-func (a *Adapter) ListOAuthModelAliases(context.Context, string) ([]cpamp.OAuthModelAlias, error) {
-	return []cpamp.OAuthModelAlias{}, nil
+func (a *Adapter) ListOAuthModelAliases(ctx context.Context, _ string) ([]cpamp.OAuthModelAlias, error) {
+	settings, err := a.Client.GetRuntimeSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]cpamp.OAuthModelAlias, 0, len(settings.ModelMappings))
+	for alias, model := range settings.ModelMappings {
+		if !domain.ValidClientModelID(alias) || !domain.ValidClientModelID(model) {
+			continue
+		}
+		out = append(out, cpamp.OAuthModelAlias{Name: model, Alias: alias, ForceMapping: true})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Alias < out[j].Alias })
+	return out, nil
 }
 func (a *Adapter) ListOAuthExcludedModels(context.Context, string) ([]string, error) {
 	return []string{}, nil
 }
 func (a *Adapter) SetOAuthExcludedModels(context.Context, string, []string) error { return nil }
-func (a *Adapter) SetOAuthModelAliases(context.Context, string, []cpamp.OAuthModelAlias) error {
-	return nil
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Adapter) SetOAuthModelAliases(ctx context.Context, _ string, aliases []cpamp.OAuthModelAlias) error {
+	settings, err := a.Client.GetRuntimeSettings(ctx)
+	if err != nil {
+		return err
+	}
+	mappings := make(map[string]string, len(aliases))
+	for _, alias := range aliases {
+		requested := strings.TrimSpace(alias.Alias)
+		upstream := strings.TrimSpace(alias.Name)
+		if requested == "" || upstream == "" {
+			continue
+		}
+		if !domain.ValidClientModelID(requested) || !domain.ValidClientModelID(upstream) {
+			return fmt.Errorf("模型映射无效: %s", requested)
+		}
+		mappings[requested] = upstream
+	}
+	settings.SetModelMappings(mappings)
+	return a.Client.UpdateRuntimeSettings(ctx, settings)
 }
 func (a *Adapter) ListOAuthChannels(ctx context.Context) ([]string, error) {
 	accounts, err := a.accounts(ctx)

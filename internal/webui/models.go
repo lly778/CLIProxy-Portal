@@ -606,12 +606,27 @@ type AdminUpstreamsView struct {
 // CPR console remains available through its external URL, while these rows
 // keep the common account, quota and client-key operations in this portal.
 type CPRView struct {
-	BaseURL    string
-	Error      string
-	Accounts   []CPRAccountView
-	Keys       []CPRKeyView
-	TotalKeys  int
-	UsageTotal string
+	BaseURL              string
+	Error                string
+	SettingsError        string
+	SettingsRevision     string
+	RotationStrategy     string
+	Accounts             []CPRAccountView
+	Keys                 []CPRKeyView
+	ModelMappings        []CPRModelMappingView
+	ProviderProfiles     []CPRProviderProfileView
+	TotalKeys            int
+	UsageTotal           string
+}
+
+type CPRModelMappingView struct {
+	Requested string
+	Upstream  string
+}
+
+type CPRProviderProfileView struct {
+	Provider string
+	JSON     string
 }
 
 type CPRAccountView struct {
