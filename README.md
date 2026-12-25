@@ -154,6 +154,12 @@ docker compose -f compose.prebuilt.yaml -f compose.gateway.yaml up -d --build
 
 部分非 Codex 渠道提供可选的 Codex 身份指令兼容开关，默认关闭，仅作用于经过网关且匹配规则的指令介绍，不修改用户消息或工具结果。
 
+### CPR 用量与查询缓存
+
+使用 [compose.relay.yaml](compose.relay.yaml) 接入 codex-proxy-rs（CPR）后，门户每分钟按上次成功同步的时间读取请求记录，向前重叠两分钟，按页核对请求 ID。仍在执行或等待网关写入的请求会按开始分钟回查。每 15 分钟另行补查迟到记录，重启后也会补查。分页中断时，未读完的时间段会重试。
+
+全局和个人日志分别从网关记录、CPR 直连记录中取最新一页，再按时间合并。用量按实际模型合并统计。新记录会更新相关 Key 和时间范围的缓存。管理页和概览共用最长 5 分钟的账号快照，主动刷新额度、切换后端和验证 Key 时仍直接读取上游。
+
 ### 可选 Antigravity ACP
 
 AGY 通道需要单独安装 Antigravity CLI、配置持久化目录和内部服务密钥，并完成 Google 授权。通过 `agy/` 前缀区分模型，沿用门户账号审批、Key 状态和模型启停设置。

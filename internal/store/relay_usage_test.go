@@ -3,9 +3,42 @@ package store
 import (
 	"cliproxy-portal/internal/agy"
 	"cliproxy-portal/internal/domain"
+	"fmt"
 	"testing"
 	"time"
 )
+
+func TestRelayRequestPageFiltersBeforeTakingBothPrefixes(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	base := time.Now().UTC().Truncate(time.Minute)
+	for i := 0; i < 8; i++ {
+		start := base.Add(time.Duration(i) * time.Second)
+		key, model := "owned", "kept"
+		if i >= 4 {
+			key = "other"
+		}
+		if i == 3 {
+			model = "excluded"
+		}
+		id := fmt.Sprint(i)
+		if err := s.SaveGatewayRequestTiming(ctx, GatewayRequestTiming{ID: "g" + id, UserID: "user", APIKeyHash: key,
+			StartedAt: start, EndedAt: start.Add(time.Millisecond), Completed: true, StatusCode: 200,
+			AGY: &AGYUsage{RelayID: "request" + id, RelayPath: "/v1/responses", Model: model}}); err != nil {
+			t.Fatal(err)
+		}
+		if origin, err := s.ApplyRelayReceipt(ctx, RelayReceipt{ID: id, KeyHash: key, Model: model,
+			StartedMS: start.UnixMilli(), Outcome: "succeeded", Path: "/v1/responses"}); err != nil || origin != "native" {
+			t.Fatal(origin, err)
+		}
+	}
+	for _, hashes := range [][]string{{"owned"}, {"missing", "owned"}} {
+		rows, count, err := s.AGYRequestPage(ctx, base.UnixMilli(), base.Add(time.Minute).UnixMilli(), hashes, 3, "kept")
+		if err != nil || count != 6 || len(rows) != 3 || rows[0].TimingID != "g2" || rows[1].TimingID != "native:2" || rows[2].TimingID != "g1" {
+			t.Fatalf("filtered page or tie order changed: count=%d rows=%v err=%v", count, rows, err)
+		}
+	}
+}
 
 func TestRelayUsageReconciliation(t *testing.T) {
 	s := testStore(t)

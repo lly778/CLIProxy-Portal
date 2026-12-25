@@ -173,7 +173,10 @@ type AGYRequestRow struct {
 func (s *Store) AGYRequestPage(ctx context.Context, from, to int64, hashes []string, limit int, models ...string) ([]AGYRequestRow, int64, error) {
 	where := ` WHERE started_ms>=? AND started_ms<?`
 	args := []any{from, to}
-	if len(hashes) > 0 {
+	if len(hashes) == 1 {
+		where += ` AND key_hash=?`
+		args = append(args, hashes[0])
+	} else if len(hashes) > 1 {
 		b, _ := json.Marshal(hashes)
 		where += ` AND key_hash IN (SELECT value FROM json_each(?))`
 		args = append(args, string(b))
@@ -188,18 +191,25 @@ func (s *Store) AGYRequestPage(ctx context.Context, from, to int64, hashes []str
 	if e := s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM agy_requests`+where+`)+(SELECT COUNT(*) FROM relay_receipts`+where+` AND origin='native')`, all...).Scan(&total); e != nil {
 		return nil, 0, e
 	}
-	args = append(all, min(max(limit, 1), 5000))
-	rows, e := s.db.QueryContext(ctx, `SELECT * FROM (
- SELECT id,timing_id,user_id,key_hash,started_ms,model,requested_model,effort,response_id,status,failed,reason,duration_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,usage_known,
- COALESCE((SELECT endpoint FROM relay_paths p WHERE p.timing_id=agy_requests.timing_id),''),
- COALESCE((SELECT user_agent FROM relay_receipts n WHERE n.timing_id=agy_requests.timing_id),''),
- COALESCE((SELECT outcome FROM relay_receipts n WHERE n.timing_id=agy_requests.timing_id),''),0,
- COALESCE((SELECT upstream_status FROM relay_receipts n WHERE n.timing_id=agy_requests.timing_id),0)
- FROM agy_requests`+where+`
- UNION ALL SELECT rowid,'native:'||request_id,COALESCE((SELECT user_id FROM api_keys WHERE key_hash=n.key_hash),''),key_hash,started_ms,model,requested_model,effort,response_id,status,outcome<>'succeeded',
- '',
- duration_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,usage_known,endpoint,user_agent,outcome,1,upstream_status
- FROM relay_receipts n`+where+` AND origin='native') ORDER BY started_ms DESC,id DESC LIMIT ?`, args...)
+	// The global top N can contain at most N rows from either source. Filter
+	// before taking each indexed prefix, then enrich only the selected rows.
+	// Equal timestamps and IDs resolve consistently in favor of the gateway.
+	limit = min(max(limit, 1), 5000)
+	prefix := append(append([]any(nil), args...), limit)
+	args = append(append(prefix, prefix...), limit)
+	rows, e := s.db.QueryContext(ctx, `WITH
+ gateway AS MATERIALIZED (SELECT id FROM agy_requests`+where+` ORDER BY started_ms DESC,id DESC LIMIT ?),
+ native AS MATERIALIZED (SELECT rowid AS id FROM relay_receipts`+where+` AND origin='native' ORDER BY started_ms DESC,rowid DESC LIMIT ?)
+ SELECT a.id AS id,a.timing_id,a.user_id,a.key_hash,a.started_ms AS started_ms,a.model,a.requested_model,a.effort,a.response_id,a.status,a.failed,a.reason,
+ a.duration_ms,a.input_tokens,a.output_tokens,a.cached_tokens,a.reasoning_tokens,a.total_tokens,a.usage_known,
+ COALESCE(p.endpoint,''),COALESCE(n.user_agent,''),COALESCE(n.outcome,''),0 AS native_only,COALESCE(n.upstream_status,0)
+ FROM gateway g JOIN agy_requests a ON a.id=g.id
+ LEFT JOIN relay_paths p ON p.timing_id=a.timing_id LEFT JOIN relay_receipts n ON n.timing_id=a.timing_id
+ UNION ALL
+ SELECT n.rowid,'native:'||n.request_id,COALESCE(k.user_id,''),n.key_hash,n.started_ms,n.model,n.requested_model,n.effort,n.response_id,n.status,n.outcome<>'succeeded',
+ '',n.duration_ms,n.input_tokens,n.output_tokens,n.cached_tokens,n.reasoning_tokens,n.total_tokens,n.usage_known,n.endpoint,n.user_agent,n.outcome,1,n.upstream_status
+ FROM native d JOIN relay_receipts n ON n.rowid=d.id LEFT JOIN api_keys k ON k.key_hash=n.key_hash
+ ORDER BY started_ms DESC,id DESC,native_only ASC LIMIT ?`, args...)
 	if e != nil {
 		return nil, 0, e
 	}

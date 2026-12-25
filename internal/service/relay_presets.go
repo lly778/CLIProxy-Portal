@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sort"
 	"strings"
 
@@ -84,19 +85,16 @@ func (k *Keys) relayView(ctx context.Context) (relayModelView, error) {
 	}
 	return upstreamView(ctx, k, "cpr:catalog", func(ctx context.Context) (relayModelView, error) {
 		v := relayModelView{caps: map[string]string{}}
-		ids, e := k.relayDefinitions(ctx)
+		src, e := k.relaySource(ctx)
 		if e != nil {
 			return v, e
 		}
-		cfg, e := k.Relay.Settings(ctx)
-		if e != nil {
-			return v, e
-		}
+		ids := src.levels
 		p, e := k.Store.RelayPolicy(ctx)
 		if e != nil {
 			return v, e
 		}
-		for alias, target := range cfg.Mapping {
+		for alias, target := range src.mapping {
 			if alias == target {
 				continue
 			}
@@ -107,7 +105,7 @@ func (k *Keys) relayView(ctx context.Context) (relayModelView, error) {
 			v.aliases = append(v.aliases, cpamp.OAuthModelAlias{Name: target, Alias: alias, Fork: !rule.Hide})
 		}
 		for id, levels := range ids {
-			if _, alias := cfg.Mapping[id]; alias && cfg.Mapping[id] != id {
+			if target, alias := src.mapping[id]; alias && target != id {
 				continue
 			}
 			key := strings.ToLower(id)
@@ -119,7 +117,10 @@ func (k *Keys) relayView(ctx context.Context) (relayModelView, error) {
 		}
 		sort.Slice(v.models, func(i, j int) bool { return ModelIDLess(v.models[i].ID, v.models[j].ID) })
 		return v, nil
-	}, func(v relayModelView) relayModelView { return v })
+	}, func(v relayModelView) relayModelView {
+		v.caps = maps.Clone(v.caps)
+		return v
+	})
 }
 
 func (k *Keys) applyRelayChannel(ctx context.Context, s OAuthChannelPreset) error {

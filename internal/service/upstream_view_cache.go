@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,10 +27,25 @@ type upstreamViewEntry struct {
 	local, upstream uint64
 }
 type upstreamViewFlight struct {
-	done    chan struct{}
-	value   any
-	err     error
-	expires time.Time
+	done        chan struct{}
+	value       any
+	err         error
+	expires     time.Time
+	invalidated bool
+}
+
+// A quota refresh changes the account snapshot, not the model catalog.
+// Detach older reads so a slow response cannot refill the refreshed entry.
+func (cache *upstreamViewCache) invalidate(name string) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	delete(cache.entries, name)
+	for key, flight := range cache.flights {
+		if key.name == name {
+			flight.invalidated = true
+			delete(cache.flights, key)
+		}
+	}
 }
 
 type upstreamViewDeadlineKey struct{}
@@ -87,13 +103,15 @@ func upstreamView[T any](ctx context.Context, k *Keys, name string, read func(co
 					expires = dependencies.expires
 				}
 				dependencies.mu.Unlock()
-				if reader, ok := k.CPAMP.(interface{ UpstreamReadDeadline() time.Time }); ok {
+				// CPR metadata does not depend on the lifetime of cached CPA
+				// auth files or YAML from a previous backend selection.
+				if reader, ok := k.CPAMP.(interface{ UpstreamReadDeadline() time.Time }); ok && !strings.HasPrefix(name, "cpr:") {
 					if deadline := reader.UpstreamReadDeadline(); !deadline.IsZero() && deadline.Before(expires) {
 						expires = deadline
 					}
 				}
 				cache.mu.Lock()
-				if err == nil && key.local == cache.generation && key.upstream == k.upstreamReadGeneration() && time.Now().Before(expires) {
+				if !flight.invalidated && err == nil && key.local == cache.generation && key.upstream == k.upstreamReadGeneration() && time.Now().Before(expires) {
 					if cache.entries == nil {
 						cache.entries = make(map[string]upstreamViewEntry)
 					}
@@ -109,7 +127,9 @@ func upstreamView[T any](ctx context.Context, k *Keys, name string, read func(co
 					cache.entries[name] = upstreamViewEntry{value: clone(value), expires: expires, local: key.local, upstream: key.upstream}
 				}
 				flight.value, flight.err, flight.expires = value, err, expires
-				delete(cache.flights, key)
+				if cache.flights[key] == flight {
+					delete(cache.flights, key)
+				}
 				close(flight.done)
 				cache.mu.Unlock()
 			}()
@@ -121,7 +141,7 @@ func upstreamView[T any](ctx context.Context, k *Keys, name string, read func(co
 		case <-flight.done:
 		}
 		cache.mu.Lock()
-		current := key.local == cache.generation && key.upstream == k.upstreamReadGeneration()
+		current := !flight.invalidated && key.local == cache.generation && key.upstream == k.upstreamReadGeneration()
 		cache.mu.Unlock()
 		if !current {
 			continue

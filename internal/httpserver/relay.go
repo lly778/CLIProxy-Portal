@@ -19,7 +19,7 @@ func (s *Server) loadRelay(r *http.Request, v *webui.AdminUpstreamsView) {
 	v.Relay = p
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
-	accounts, e := remote.Accounts(ctx)
+	accounts, e := s.Keys.RelayAccounts(ctx)
 	if e != nil {
 		p.Error += " 无法读取 CPR 账号。" + e.Error()
 		return

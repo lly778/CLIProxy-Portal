@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"cliproxy-portal/internal/cpamp"
@@ -14,6 +15,86 @@ type analyticsFlight struct {
 	value   cpamp.AnalyticsResponse
 	err     error
 	refresh bool
+	scope   usageScope
+}
+
+// Keep dependencies even for an empty result. A first request by a previously
+// idle key must invalidate its own log as well as the global statistics.
+type usageScope struct {
+	hashes       []string
+	fromMS, toMS int64
+}
+
+func (k *Keys) usageScope(from, to time.Time, hashes []string) usageScope {
+	scope := usageScope{hashes: slices.Clone(hashes), fromMS: from.UnixMilli(), toMS: to.UnixMilli()}
+	// Rolling views can be reused after their original end time.
+	if !to.Before(k.Now().Add(-time.Minute)) {
+		scope.toMS = 0
+	}
+	return scope
+}
+
+type usageChanges map[string]struct{ first, last int64 }
+
+func (changes usageChanges) add(hash string, at int64) {
+	if at <= 0 {
+		return
+	}
+	span := changes[hash]
+	if span.first == 0 || at < span.first {
+		span.first = at
+	}
+	span.last = max(at, span.last)
+	changes[hash] = span
+}
+
+func (changes usageChanges) affects(scope usageScope) bool {
+	overlaps := func(first, last int64) bool {
+		return last >= scope.fromMS && (scope.toMS == 0 || first < scope.toMS)
+	}
+	if scope.hashes == nil {
+		for _, span := range changes {
+			if overlaps(span.first, span.last) {
+				return true
+			}
+		}
+	} else {
+		for _, hash := range scope.hashes {
+			if span, ok := changes[hash]; ok && overlaps(span.first, span.last) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Invalidate the shared source first, then the derived pages. A read that
+// started before the commit may finish, but cannot publish an old snapshot
+// into either cache or remove a newer in-flight query.
+func (k *Keys) invalidateUsage(changes usageChanges) {
+	if len(changes) == 0 {
+		return
+	}
+	k.usageSource.mu.Lock()
+	for _, s := range k.usageSource.scopes {
+		if changes.affects(s.scope) {
+			s.entries = nil
+			s.generation++
+		}
+	}
+	k.usageSource.mu.Unlock()
+	k.cacheMu.Lock()
+	defer k.cacheMu.Unlock()
+	for key, entry := range k.cache {
+		if changes.affects(entry.scope) {
+			delete(k.cache, key)
+		}
+	}
+	for key, flight := range k.analyticsFlights {
+		if changes.affects(flight.scope) {
+			delete(k.analyticsFlights, key)
+		}
+	}
 }
 
 // Model statistics do not depend on the number of preview rows a page shows.
@@ -48,6 +129,10 @@ func analyticsRangeKey(now, from, to time.Time) string {
 // Only successful results enter the cache. Explicit refreshes bypass cached
 // values but can join an existing query fetching fresh data for that scope.
 func (k *Keys) loadAnalytics(ctx context.Context, key string, refresh bool, fetch func(context.Context) (cpamp.AnalyticsResponse, error)) (cpamp.AnalyticsResponse, error) {
+	return k.loadScopedAnalytics(ctx, key, usageScope{}, refresh, fetch)
+}
+
+func (k *Keys) loadScopedAnalytics(ctx context.Context, key string, scope usageScope, refresh bool, fetch func(context.Context) (cpamp.AnalyticsResponse, error)) (cpamp.AnalyticsResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return cpamp.AnalyticsResponse{}, err
 	}
@@ -71,11 +156,11 @@ func (k *Keys) loadAnalytics(ctx context.Context, key string, refresh bool, fetc
 		case <-ctx.Done():
 			return cpamp.AnalyticsResponse{}, ctx.Err()
 		case <-flight.done:
-			return k.loadAnalytics(ctx, key, true, fetch)
+			return k.loadScopedAnalytics(ctx, key, scope, true, fetch)
 		}
 	}
 	if flight == nil {
-		flight = &analyticsFlight{done: make(chan struct{}), refresh: refresh}
+		flight = &analyticsFlight{done: make(chan struct{}), refresh: refresh, scope: scope}
 		k.analyticsFlights[key] = flight
 		go func() {
 			fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
@@ -87,12 +172,14 @@ func (k *Keys) loadAnalytics(ctx context.Context, key string, refresh bool, fetc
 					value = cpamp.AnalyticsResponse{}
 					err = errors.New("analytics query failed")
 				}
-				if err == nil && !value.PortalOnly && value.RequestLogNote == "" && (value.RequestLogData == nil || value.RequestLogData.Note == "") && (value.TimingStats == nil || value.TimingStats.Note == "") {
-					k.putCache(key, value)
-				}
 				k.cacheMu.Lock()
 				flight.value, flight.err = value, err
-				delete(k.analyticsFlights, key)
+				if k.analyticsFlights[key] == flight {
+					if err == nil && !value.PortalOnly && value.RequestLogNote == "" && (value.RequestLogData == nil || value.RequestLogData.Note == "") && (value.TimingStats == nil || value.TimingStats.Note == "") {
+						k.putCacheLocked(key, value, scope)
+					}
+					delete(k.analyticsFlights, key)
+				}
 				close(flight.done)
 				k.cacheMu.Unlock()
 			}()

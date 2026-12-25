@@ -259,7 +259,7 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request) {
 	if msg := r.URL.Query().Get("quota_msg"); msg != "" {
 		v.Flash = &webui.FlashView{Kind: "success", Message: msg}
 	}
-	v.Quota = s.quotaPoolsView(s.Keys.UpstreamQuotas(r.Context()), v.CSRFToken, "/usage")
+	v.Quota = s.quotaPoolsView(s.Keys.UpstreamQuotas(cpamp.WithUpstreamReadCache(r.Context())), v.CSRFToken, "/usage")
 	if err != nil {
 		v.Error = "用量服务暂时不可用"
 	}

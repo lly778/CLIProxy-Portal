@@ -52,7 +52,7 @@ func (r *Remote) UsageIdentity(ctx context.Context, id string) (UsageIdentity, e
 
 func (v UsageRecord) Final() bool {
 	switch v.LogicalOutcome {
-	case "succeeded", "failed", "cancelled":
+	case "succeeded", "failed", "cancelled", "incomplete":
 		return true
 	}
 	return false

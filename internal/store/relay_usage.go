@@ -34,6 +34,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_relay_receipt_timing ON relay_receipts(tim
 CREATE INDEX IF NOT EXISTS idx_relay_receipt_time ON relay_receipts(origin,started_ms);
 CREATE INDEX IF NOT EXISTS idx_relay_receipt_started ON relay_receipts(started_ms);
 CREATE INDEX IF NOT EXISTS idx_relay_receipt_key ON relay_receipts(key_hash,started_ms);
+CREATE INDEX IF NOT EXISTS idx_relay_native_key_time ON relay_receipts(key_hash,started_ms) WHERE origin='native';
 CREATE INDEX IF NOT EXISTS idx_relay_receipt_response ON relay_receipts(key_hash,response_id) WHERE response_id<>'';
 `
 
@@ -104,12 +105,39 @@ func (s *Store) BoundRelayReceipts(ctx context.Context) ([]RelayReceipt, error) 
 	return out, rows.Err()
 }
 
-// A confirmed gateway ID already identifies the local key. Only historical
-// and direct requests require the extra CPR detail call.
-func (s *Store) RelayUsageIdentity(ctx context.Context, id string) (recorded bool, hash string, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM relay_receipts WHERE request_id=?) OR EXISTS(SELECT 1 FROM relay_deferred WHERE request_id=?),
- COALESCE((SELECT a.key_hash FROM relay_gateway_ids g JOIN agy_requests a USING(timing_id) WHERE g.request_id=? LIMIT 1),'')`, id, id, id).Scan(&recorded, &hash)
-	return
+// MissingRelayUsage checks a whole CPR page in one read. An absent ID has
+// already been imported or deferred. An empty hash needs a native lookup.
+func (s *Store) MissingRelayUsage(ctx context.Context, ids []string) (map[string]string, error) {
+	missing := make(map[string]string)
+	if len(ids) == 0 {
+		return missing, nil
+	}
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT i.value,
+ COALESCE((SELECT a.key_hash FROM relay_gateway_ids g JOIN agy_requests a USING(timing_id) WHERE g.request_id=i.value LIMIT 1),'')
+ FROM json_each(?) i WHERE NOT EXISTS(SELECT 1 FROM relay_receipts WHERE request_id=i.value)
+ AND NOT EXISTS(SELECT 1 FROM relay_deferred WHERE request_id=i.value)`, string(data))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, hash string
+		if err := rows.Scan(&id, &hash); err != nil {
+			return nil, err
+		}
+		missing[id] = hash
+	}
+	return missing, rows.Err()
+}
+
+func (s *Store) RelayUsageIdentity(ctx context.Context, id string) (bool, string, error) {
+	missing, err := s.MissingRelayUsage(ctx, []string{id})
+	hash, ok := missing[id]
+	return !ok && err == nil, hash, err
 }
 
 func (s *Store) RelayUsageCursor(ctx context.Context) (time.Time, error) {
@@ -126,41 +154,50 @@ func (s *Store) SaveRelayUsageCursor(ctx context.Context, at time.Time) error {
 }
 
 func (s *Store) ApplyRelayReceipt(ctx context.Context, r RelayReceipt) (string, error) {
+	origin, _, err := s.RecordRelayReceipt(ctx, r)
+	return origin, err
+}
+
+// RecordRelayReceipt returns the time of the changed usage row. Gateway
+// timestamps may differ from CPR's start time across a reporting boundary.
+// A duplicate or quarantined receipt does not affect displayed usage.
+func (s *Store) RecordRelayReceipt(ctx context.Context, r RelayReceipt) (string, int64, error) {
 	if r.ID == "" || r.KeyHash == "" || r.StartedMS <= 0 || r.Model == "" {
-		return "", errors.New("CPR 用量缺少必要字段")
+		return "", 0, errors.New("CPR 用量缺少必要字段")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `DELETE FROM relay_deferred WHERE request_id=?`, r.ID); err != nil {
-		return "", err
+		return "", 0, err
 	}
+	at := r.StartedMS
 	var origin, timing string
 	err = tx.QueryRowContext(ctx, `SELECT origin FROM relay_receipts WHERE request_id=?`, r.ID).Scan(&origin)
 	if err == nil {
-		return origin, tx.Commit()
+		return origin, 0, tx.Commit()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return "", err
+		return "", 0, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT a.timing_id FROM relay_gateway_ids g JOIN agy_requests a USING(timing_id)
- WHERE g.request_id=? AND a.key_hash=? ORDER BY a.id LIMIT 1`, r.ID, r.KeyHash).Scan(&timing)
+	err = tx.QueryRowContext(ctx, `SELECT a.timing_id,a.started_ms FROM relay_gateway_ids g JOIN agy_requests a USING(timing_id)
+ WHERE g.request_id=? AND a.key_hash=? ORDER BY a.id LIMIT 1`, r.ID, r.KeyHash).Scan(&timing, &at)
 	if errors.Is(err, sql.ErrNoRows) && r.ResponseID != "" {
 		// Never pair by timestamp, account name, model name or token count.
-		err = tx.QueryRowContext(ctx, `SELECT a.timing_id FROM agy_requests a JOIN relay_paths p USING(timing_id)
+		err = tx.QueryRowContext(ctx, `SELECT a.timing_id,a.started_ms FROM agy_requests a JOIN relay_paths p USING(timing_id)
   WHERE a.key_hash=? AND a.response_id=? AND a.response_id<>'' AND NOT EXISTS (SELECT 1 FROM relay_gateway_ids WHERE timing_id=a.timing_id)
-  AND NOT EXISTS (SELECT 1 FROM relay_receipts WHERE timing_id=a.timing_id) ORDER BY a.id LIMIT 1`, r.KeyHash, r.ResponseID).Scan(&timing)
+  AND NOT EXISTS (SELECT 1 FROM relay_receipts WHERE timing_id=a.timing_id) ORDER BY a.id LIMIT 1`, r.KeyHash, r.ResponseID).Scan(&timing, &at)
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", err
+		return "", 0, err
 	}
 	switch {
 	case timing != "":
 		origin = "gateway"
 		if err = correctRelayUsage(ctx, tx, timing, r); err != nil {
-			return "", err
+			return "", 0, err
 		}
 	default:
 		origin = "native"
@@ -174,7 +211,7 @@ func (s *Store) ApplyRelayReceipt(ctx context.Context, r RelayReceipt) (string, 
   AND NOT EXISTS(SELECT 1 FROM relay_receipts WHERE timing_id=a.timing_id)`,
 			r.KeyHash, r.StartedMS-86400000, r.StartedMS+1000, r.StartedMS-1000, r.Path, r.Requested, r.Requested, r.Requested).Scan(&candidates, &known)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		if candidates > 0 {
 			origin = "supplement"
@@ -187,7 +224,7 @@ func (s *Store) ApplyRelayReceipt(ctx context.Context, r RelayReceipt) (string, 
 			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM relay_receipts WHERE key_hash=? AND response_id=? AND response_id<>'' AND usage_known AND origin!='review')
     OR EXISTS(SELECT 1 FROM agy_requests WHERE key_hash=? AND response_id=? AND response_id<>'' AND usage_known)`, r.KeyHash, r.ResponseID, r.KeyHash, r.ResponseID).Scan(&repeated)
 			if err != nil {
-				return "", err
+				return "", 0, err
 			}
 			if repeated {
 				origin = "review"
@@ -198,12 +235,15 @@ func (s *Store) ApplyRelayReceipt(ctx context.Context, r RelayReceipt) (string, 
 	_, err = tx.ExecContext(ctx, `INSERT INTO relay_receipts(request_id,timing_id,key_hash,response_id,origin,outcome,started_ms,duration_ms,endpoint,model,requested_model,effort,status,upstream_status,user_agent,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,usage_known)
  VALUES(?,NULLIF(?,''),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.ID, timing, r.KeyHash, r.ResponseID, origin, r.Outcome, r.StartedMS, r.DurationMS, r.Path, r.Model, r.Requested, r.Effort, r.Status, r.UpstreamStatus, r.Agent, u.Input, u.Output, u.Cache, u.Reasoning, u.Total, u.Known)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE api_keys SET last_seen_at_ms=? WHERE key_hash=? AND COALESCE(last_seen_at_ms,0)<?`, r.StartedMS, r.KeyHash, r.StartedMS); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return origin, tx.Commit()
+	if origin == "review" {
+		at = 0
+	}
+	return origin, at, tx.Commit()
 }
 
 // Correct the measured numbers without turning a broken client connection
@@ -237,7 +277,7 @@ func correctRelayUsage(ctx context.Context, tx *sql.Tx, timing string, r RelayRe
 	}
 	// A completed HTTP transport can still contain a failed or cancelled
 	// generation. Do not erase existing gateway failures or their HTTP code.
-	failedNow := !alreadyFailed && (r.Outcome == "failed" || r.Outcome == "cancelled")
+	failedNow := !alreadyFailed && (r.Outcome == "failed" || r.Outcome == "cancelled" || r.Outcome == "incomplete")
 	if failedNow {
 		if _, err = tx.ExecContext(ctx, `UPDATE agy_requests SET failed=1,reason=? WHERE timing_id=?`, "cpr_"+r.Outcome, timing); err != nil {
 			return err

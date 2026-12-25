@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -12,7 +15,6 @@ import (
 	"cliproxy-portal/internal/domain"
 	"cliproxy-portal/internal/relay"
 	"cliproxy-portal/internal/store"
-	"database/sql"
 )
 
 // Both backends share portal-issued keys. CPA remains the reconciliation source.
@@ -261,16 +263,39 @@ func (k *Keys) relayDefinitions(ctx context.Context) (map[string][]string, error
 	}
 	return declared, nil
 }
+
+type relayModelSource struct {
+	levels  map[string][]string
+	mapping map[string]string
+}
+
+// Share only model metadata between the preset editor and the client picker.
+// Do not retain the management settings payload or any key used to read it.
+func (k *Keys) relaySource(ctx context.Context) (relayModelSource, error) {
+	return upstreamView(ctx, k, "cpr:definitions", func(ctx context.Context) (relayModelSource, error) {
+		levels, err := k.relayDefinitions(ctx)
+		if err != nil {
+			return relayModelSource{}, err
+		}
+		cfg, err := k.Relay.Settings(ctx)
+		return relayModelSource{levels: levels, mapping: cfg.Mapping}, err
+	}, func(src relayModelSource) relayModelSource {
+		src.mapping = maps.Clone(src.mapping)
+		src.levels = maps.Clone(src.levels)
+		for name, levels := range src.levels {
+			src.levels[name] = slices.Clone(levels)
+		}
+		return src
+	})
+}
+
 func (k *Keys) relayCatalog(ctx context.Context) ([]ClientCatalogModel, error) {
-	declared, e := k.relayDefinitions(ctx)
+	src, e := k.relaySource(ctx)
 	if e != nil {
 		return nil, e
 	}
-	cfg, e := k.Relay.Settings(ctx)
-	if e != nil {
-		return nil, e
-	}
-	for alias, target := range cfg.Mapping {
+	declared := src.levels
+	for alias, target := range src.mapping {
 		if levels, ok := declared[target]; ok && len(levels) > 0 {
 			declared[alias] = levels
 		}
@@ -304,8 +329,33 @@ func (k *Keys) relayCatalog(ctx context.Context) ([]ClientCatalogModel, error) {
 	return out, nil
 }
 
+const relayAccountsView = "cpr:accounts"
+
+// RelayAccounts shares the read-only panel and overview snapshot. Health
+// checks, switching and refreshes still read directly from the remote.
+func (k *Keys) RelayAccounts(ctx context.Context) ([]relay.Account, error) {
+	return upstreamView(ctx, k, relayAccountsView, k.Relay.Accounts, func(accounts []relay.Account) []relay.Account {
+		out := slices.Clone(accounts)
+		for i := range out {
+			windows := slices.Clone(out[i].Quota.Windows)
+			for j := range windows {
+				if p := windows[j].UsedPercent; p != nil {
+					v := *p
+					windows[j].UsedPercent = &v
+				}
+				if p := windows[j].AccountWide; p != nil {
+					v := *p
+					windows[j].AccountWide = &v
+				}
+			}
+			out[i].Quota.Windows = windows
+		}
+		return out
+	})
+}
+
 func (k *Keys) relayQuota(ctx context.Context) (UpstreamQuotaPool, error) {
-	accounts, e := k.Relay.Accounts(ctx)
+	accounts, e := k.RelayAccounts(ctx)
 	if e != nil {
 		return UpstreamQuotaPool{Provider: "CPR"}, e
 	}

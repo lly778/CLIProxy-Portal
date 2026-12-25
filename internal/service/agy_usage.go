@@ -164,7 +164,7 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 				}
 				e.UpstreamHTTPStatus = r.UpstreamStatus
 				switch r.Reason {
-				case "", "connection_interrupted", "client_write_failed", "agy_stream_interrupted", "cpr_failed", "cpr_cancelled":
+				case "", "connection_interrupted", "client_write_failed", "agy_stream_interrupted", "cpr_failed", "cpr_cancelled", "cpr_incomplete":
 					switch {
 					case r.NativeOutcome == "cancelled" || r.Reason == "cpr_cancelled":
 						e.FailSummary = GatewayFailureMessage("cpr_cancelled")

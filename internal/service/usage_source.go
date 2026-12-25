@@ -19,6 +19,7 @@ type usageSourceCache struct {
 	scopes map[string]*usageSourceScope
 }
 type usageSourceScope struct {
+	scope      usageScope
 	generation uint64
 	updated    time.Time
 	entries    []usageSourceEntry
@@ -143,7 +144,11 @@ func (k *Keys) queryUsageAnalytics(ctx context.Context, req cpamp.AnalyticsReque
 				delete(cache.scopes, oldest)
 			}
 		}
-		scope = &usageSourceScope{}
+		deps := k.usageScope(time.UnixMilli(req.FromMS), time.UnixMilli(req.ToMS), req.Filters.APIKeyHashes)
+		if len(deps.hashes) == 0 {
+			deps.hashes = nil // the source API treats an empty filter as all keys
+		}
+		scope = &usageSourceScope{scope: deps}
 		if len(cache.scopes) < 64 {
 			cache.scopes[key] = scope
 		}

@@ -24,7 +24,7 @@ func (k *Keys) EnabledUpstreams(ctx context.Context) ([]EnabledUpstream, error) 
 	var summaryErr error
 	if k.Relay.Active() {
 		var accounts []relay.Account
-		accounts, summaryErr = k.Relay.Accounts(ctx)
+		accounts, summaryErr = k.RelayAccounts(ctx)
 		for _, a := range accounts {
 			if a.Enabled {
 				counts["cpr"]++

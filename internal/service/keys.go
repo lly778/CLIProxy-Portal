@@ -67,6 +67,7 @@ type Keys struct {
 type analyticsCache struct {
 	value     cpamp.AnalyticsResponse
 	expiresAt time.Time
+	scope     usageScope
 }
 
 type quotaPoolCache struct {
@@ -283,6 +284,7 @@ func (k *Keys) runQuotaRefresh(client interface {
 				succeeded++
 			}
 		}
+		k.upstreamViews.invalidate(relayAccountsView)
 		k.finishAccountRefresh(succeeded, attempts-succeeded)
 		return
 	}
@@ -830,7 +832,7 @@ func (k *Keys) usage(ctx context.Context, userID string, from, to time.Time, eve
 		profile, pageSize = "overview", events
 	}
 	cacheKey := fmt.Sprintf("user:%s:%s:%s:%s", userID, security.SHA256(strings.Join(hashes, ",")), profile, analyticsRangeKey(k.Now(), from, to))
-	value, err := k.loadAnalytics(ctx, cacheKey, refresh, func(fetchCtx context.Context) (cpamp.AnalyticsResponse, error) {
+	value, err := k.loadScopedAnalytics(ctx, cacheKey, k.usageScope(from, to, hashes), refresh, func(fetchCtx context.Context) (cpamp.AnalyticsResponse, error) {
 		req := cpamp.AnalyticsRequest{FromMS: from.UnixMilli(), ToMS: to.UnixMilli(), NowMS: k.Now().UnixMilli(), TimeZone: "Asia/Shanghai", Filters: cpamp.AnalyticsFilters{APIKeyHashes: hashes}, Include: cpamp.AnalyticsInclude{Summary: true, Timeline: true, Granularity: granularity, EventsPage: &cpamp.EventsPage{Limit: pageSize}}}
 		if len(hashes) == 0 {
 			value := cpamp.AnalyticsResponse{Summary: &cpamp.UsageSummary{}, WindowFromMS: req.FromMS, WindowToMS: req.ToMS}
@@ -940,7 +942,7 @@ func (k *Keys) globalUsage(ctx context.Context, from, to time.Time, events int, 
 	granularity := usageGranularity(from, to)
 	if overview {
 		req := cpamp.AnalyticsRequest{FromMS: from.UnixMilli(), ToMS: to.UnixMilli(), NowMS: k.Now().UnixMilli(), TimeZone: "Asia/Shanghai", Include: cpamp.AnalyticsInclude{Summary: true, APIKeyStats: true, Granularity: granularity}}
-		return k.loadAnalytics(ctx, "global:overview:"+analyticsRangeKey(k.Now(), from, to), refresh, func(ctx context.Context) (cpamp.AnalyticsResponse, error) {
+		return k.loadScopedAnalytics(ctx, "global:overview:"+analyticsRangeKey(k.Now(), from, to), k.usageScope(from, to, nil), refresh, func(ctx context.Context) (cpamp.AnalyticsResponse, error) {
 			value, err := k.queryUsageForRequestLog(ctx, req, "", refresh)
 			if err != nil {
 				return value, err
@@ -950,7 +952,7 @@ func (k *Keys) globalUsage(ctx context.Context, from, to time.Time, events int, 
 		})
 	}
 	cacheKey := "global:usage:" + analyticsRangeKey(k.Now(), from, to)
-	value, err := k.loadAnalytics(ctx, cacheKey, refresh, func(fetchCtx context.Context) (cpamp.AnalyticsResponse, error) {
+	value, err := k.loadScopedAnalytics(ctx, cacheKey, k.usageScope(from, to, nil), refresh, func(fetchCtx context.Context) (cpamp.AnalyticsResponse, error) {
 		req := cpamp.AnalyticsRequest{FromMS: from.UnixMilli(), ToMS: to.UnixMilli(), NowMS: k.Now().UnixMilli(), TimeZone: "Asia/Shanghai", Include: cpamp.AnalyticsInclude{Summary: true, APIKeyStats: true, Granularity: granularity}}
 		req.Include.Timeline = true
 		req.Include.EventsPage = &cpamp.EventsPage{Limit: k.actualModelInitialPageSize(req, refresh)}
@@ -1050,7 +1052,7 @@ func (k *Keys) APIKeyUsageWithCoverage(ctx context.Context, hashes []string, fro
 	}
 	sort.Strings(normalized)
 	req := cpamp.AnalyticsRequest{FromMS: from.UnixMilli(), ToMS: to.UnixMilli(), NowMS: k.Now().UnixMilli(), TimeZone: "Asia/Shanghai", Filters: cpamp.AnalyticsFilters{APIKeyHashes: normalized}, Include: cpamp.AnalyticsInclude{APIKeyStats: true, Granularity: usageGranularity(from, to)}}
-	value, err := k.loadAnalytics(ctx, "key-usage:"+k.actualModelScopeKey(req), false, func(ctx context.Context) (cpamp.AnalyticsResponse, error) {
+	value, err := k.loadScopedAnalytics(ctx, "key-usage:"+k.actualModelScopeKey(req), k.usageScope(from, to, normalized), false, func(ctx context.Context) (cpamp.AnalyticsResponse, error) {
 		return k.apiKeyUsage(ctx, req, normalized, unique)
 	})
 	return append([]cpamp.APIKeyUsageStat(nil), value.APIKeyStats...), value.PortalOnly, err
@@ -2189,11 +2191,15 @@ func quotaRemaining(window cpamp.CodexQuotaWindow) float64 {
 }
 
 func (k *Keys) putCache(key string, value cpamp.AnalyticsResponse) {
+	k.cacheMu.Lock()
+	defer k.cacheMu.Unlock()
+	k.putCacheLocked(key, value, usageScope{})
+}
+
+func (k *Keys) putCacheLocked(key string, value cpamp.AnalyticsResponse, scope usageScope) {
 	if k.CacheTTL <= 0 {
 		return
 	}
-	k.cacheMu.Lock()
-	defer k.cacheMu.Unlock()
 	if k.cache == nil {
 		k.cache = make(map[string]analyticsCache)
 	}
@@ -2221,7 +2227,7 @@ func (k *Keys) putCache(key string, value cpamp.AnalyticsResponse) {
 			expiresAt = due
 		}
 	}
-	k.cache[key] = analyticsCache{value: value, expiresAt: expiresAt}
+	k.cache[key] = analyticsCache{value: value, expiresAt: expiresAt, scope: scope}
 }
 
 func (k *Keys) cachedQuota() (UpstreamQuotaPool, bool) {
