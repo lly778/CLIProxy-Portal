@@ -282,7 +282,7 @@ func (s *Server) adminBackupRestore(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			mode := values["restore_mode"]
-			if values["confirm"] != "replace-current-data" || (mode != backup.DatabaseRestoreMode && mode != backup.RebuildRestoreMode) {
+			if values["confirm"] != "replace-current-data" || (mode != backup.DatabaseRestoreMode && mode != backup.RebuildRestoreMode && (mode != backup.CPRRestoreMode || s.Keys == nil || s.Keys.Relay == nil)) {
 				s.errorPage(w, r, 400, "请选择恢复方式并明确确认覆盖数据", nil)
 				return
 			}
@@ -307,9 +307,13 @@ func (s *Server) adminBackupRestore(w http.ResponseWriter, r *http.Request) {
 			}
 			detail := "管理员确认仅覆盖门户数据库；后台校验、停服替换、重启检查，失败回退"
 			action := "backup.restore.request"
+			if mode == backup.CPRRestoreMode {
+				action = "backup.cpr.request"
+				detail = "管理员确认恢复 CPR 数据、配置和管理凭据，失败回退"
+			}
 			if mode == backup.RebuildRestoreMode {
 				action = "backup.rebuild.request"
-				detail = "管理员确认重建 CPA、CPAMP 并恢复管理密钥、部署参数、门户及 CPAMP 数据库、data.key、config.yaml 及 auths；失败一起回退，不包含归档文件"
+				detail = "管理员确认重建 CPA、CPAMP 并恢复管理密钥、部署参数、门户及 CPAMP 数据库、data.key、config.yaml 及 auths，含 CPR 的备份同时恢复 CPR；失败一起回退，不包含归档文件"
 			}
 			s.audit(r, currentUser(r), action, "backup", detail)
 			http.Redirect(w, r, "/admin/system#backup", http.StatusSeeOther)

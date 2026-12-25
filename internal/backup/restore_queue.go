@@ -58,7 +58,7 @@ func RestorePending(dir string) bool {
 // RequestRestore stores only an encrypted upload and a private key snapshot.
 // The client cannot select a destination. The host policy fixes the live DB.
 func RequestRestore(dir string, archive io.Reader, key []byte, mode string) error {
-	if mode != DatabaseRestoreMode && mode != RebuildRestoreMode {
+	if mode != DatabaseRestoreMode && mode != RebuildRestoreMode && mode != CPRRestoreMode {
 		return errors.New("恢复模式无效")
 	}
 	if len(key) != 32 {
@@ -114,6 +114,7 @@ func RequestRestore(dir string, archive io.Reader, key []byte, mode string) erro
 
 func restoreTick(ctx context.Context, dir, policyFile string, now time.Time, newController func(PortalRestorePolicy, string) portalController) error {
 	agyRebuilt := false
+	cprRestored := false
 	lock := filepath.Join(dir, "runner.lock")
 	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -195,6 +196,7 @@ func restoreTick(ctx context.Context, dir, policyFile string, now time.Time, new
 		}
 		if jobErr == nil {
 			s.Rollback, jobErr = replacePortalDatabase(ctx, dir, filepath.Join(work, "files"), policy, controller, job.Mode)
+			cprRestored = realHost && driver.cpr
 		}
 		if jobErr == nil && autoHost {
 			// Preserve the rollback label while the durable host installation is
@@ -234,6 +236,11 @@ func restoreTick(ctx context.Context, dir, policyFile string, now time.Time, new
 			if agyRebuilt {
 				s.Message += "；AGY 服务和凭据已重建，会话不恢复"
 			}
+			if cprRestored {
+				s.Message += "。CPR 数据及凭据已恢复"
+			}
+		} else if job.Mode == CPRRestoreMode {
+			s.Message = "CPR 数据、配置及凭据已恢复，服务健康。门户和 CPA 数据保持不变"
 		} else {
 			s.Message += "；备份设置已恢复，GitHub 令牌沿用当前配置；已有恢复密钥保持不变，缺失时保留本次恢复使用的密钥"
 		}
@@ -261,7 +268,7 @@ func validateRestoreRequest(dir string) error {
 		}
 	}
 	var request restoreRequest
-	if err := readJSON(filepath.Join(dir, "request.json"), &request); err != nil || request.Version != 2 || (request.Mode != DatabaseRestoreMode && request.Mode != RebuildRestoreMode) {
+	if err := readJSON(filepath.Join(dir, "request.json"), &request); err != nil || request.Version != 2 || (request.Mode != DatabaseRestoreMode && request.Mode != RebuildRestoreMode && request.Mode != CPRRestoreMode) {
 		return errors.New("未明确确认覆盖当前数据库，请重新提交恢复请求")
 	}
 	return nil

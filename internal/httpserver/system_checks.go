@@ -1,6 +1,10 @@
 package httpserver
 
-import "cliproxy-portal/internal/webui"
+import (
+	"strings"
+
+	"cliproxy-portal/internal/webui"
+)
 
 // The two check buttons update only their own section. Results from the other
 // section remain visible with their original checked-at time.
@@ -50,7 +54,7 @@ func compactStorageViews(items []webui.HealthCheckView) []webui.HealthCheckView 
 	var total int64
 	hasAGY := false
 	for _, item := range items {
-		if item.Component == "门户 SQLite" || item.Component == "CPAMP SQLite" {
+		if item.Component == "门户 SQLite" || item.Component == "CPAMP SQLite" || strings.HasPrefix(item.Component, "CPR ") {
 			result = append(result, item)
 			continue
 		}

@@ -15,6 +15,7 @@ import (
 
 	"cliproxy-portal/internal/config"
 	"cliproxy-portal/internal/cpamp"
+	"cliproxy-portal/internal/relay"
 	"cliproxy-portal/internal/service"
 	"cliproxy-portal/internal/store"
 )
@@ -82,6 +83,32 @@ func TestReadDatabaseSpace(t *testing.T) {
 	}
 	if got := fileSizeLabel(1536); got != "1.5 KB" {
 		t.Fatalf("size label = %q", got)
+	}
+}
+
+func TestCPRStorageSeparateFromOther(t *testing.T) {
+	s := &Server{Cfg: config.Config{TimeZone: time.UTC}, Keys: &service.Keys{Relay: &relay.Remote{}}}
+	now := time.Now()
+	n := int64(42)
+	m := hostLogMetrics{GeneratedAt: now, CPRBytes: map[string]*int64{"postgres": &n, "redis": &n, "data": &n, "logs": &n, "app_log": &n, "postgres_log": &n, "redis_log": &n}}
+	v := s.appendCPRStorage(nil, m, now)
+	if len(v) != 3 || v[0].StorageBytes != 42 || v[1].StorageBytes != 42 || v[2].StorageBytes != 210 {
+		t.Fatalf("wrong sizes %+v", v)
+	}
+	other := v[0]
+	other.Component = "交互记录存储"
+	got := compactStorageViews(append(v, other))
+	if len(got) != 4 || got[3].StorageBytes != 42 {
+		t.Fatalf("double counted %+v", got)
+	}
+	delete(m.CPRBytes, "data")
+	v = s.appendCPRStorage(nil, m, now)
+	if v[2].StorageSizeKnown || v[2].Status != "warning" || !v[0].StorageSizeKnown {
+		t.Fatalf("missing data shown as zero %+v", v)
+	}
+	s.Keys.Relay = nil
+	if len(s.appendCPRStorage(nil, m, now)) != 0 {
+		t.Fatal("unconfigured CPR visible")
 	}
 }
 

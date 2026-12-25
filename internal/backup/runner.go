@@ -252,6 +252,14 @@ func tick(ctx context.Context, dir, sourcesFile string, now time.Time, newClient
 		}
 		sources = append(sources, settingsSource)
 		sources = append(sources, deploymentSources...)
+		withCPR := snapshotPolicy != nil && snapshotPolicy.defaultHostLayout() && cprInstalled()
+		if withCPR {
+			cprSources, err := cprSnapshot(ctx, *snapshotPolicy, work)
+			if err != nil {
+				return err
+			}
+			sources = append(sources, cprSources...)
+		}
 		manager, e := managerSources(sources, policy)
 		if e != nil {
 			return e
@@ -281,6 +289,9 @@ func tick(ctx context.Context, dir, sourcesFile string, now time.Time, newClient
 		finishVerify := stages.start("local_verify")
 		verified := filepath.Join(work, "verified")
 		e = Restore(ctx, archive, filepath.Join(dir, "recovery.key"), verified)
+		if e == nil && withCPR {
+			e = verifyCPRVolumes(ctx, verified)
+		}
 		if e != nil {
 			finishVerify()
 			return fmt.Errorf("本地恢复验证失败: %w", e)
@@ -310,6 +321,9 @@ func tick(ctx context.Context, dir, sourcesFile string, now time.Time, newClient
 		e = g.Retain(ctx, c, tag)
 		finishRetain()
 		s.Message = "备份已上传，下载校验及本地恢复验证通过"
+		if withCPR {
+			s.Message += "（含 CPR）"
+		}
 		if e != nil {
 			s.Message = "备份已验证，但旧备份清理失败，请检查 GitHub 权限"
 		}

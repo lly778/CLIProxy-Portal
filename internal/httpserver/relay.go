@@ -68,18 +68,6 @@ func (s *Server) loadRelay(r *http.Request, v *webui.AdminUpstreamsView) {
 			p.Ready = true
 		}
 	}
-	entries, e := remote.Entries(ctx)
-	if e != nil {
-		p.Error += " 无法读取 CPR Key。" + e.Error()
-	} else {
-		p.KeysKnown = true
-		p.Keys = len(entries)
-		for _, k := range entries {
-			if k.Enabled {
-				p.Enabled++
-			}
-		}
-	}
 }
 
 func (s *Server) adminRelay(w http.ResponseWriter, r *http.Request) {

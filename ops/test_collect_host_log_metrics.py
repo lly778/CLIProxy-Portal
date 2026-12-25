@@ -29,6 +29,19 @@ class StorageTests(unittest.TestCase):
             with mock.patch.object(collector.os, "scandir", side_effect=PermissionError):
                 self.assertIsNone(collector.directory_size(root))
 
+    def test_cpr_storage_separates_volumes_and_logs(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(collector, "docker_log_size", return_value=7):
+            root = pathlib.Path(temp)
+            for name, size in (("postgres", 20), ("redis", 30), ("logs", 40), ("data", 50)):
+                (root / name).mkdir()
+                (root / name / "secret").write_bytes(b"x" * size)
+            self.assertEqual(collector.cpr_sizes(root), {
+                "postgres": 20, "redis": 30, "logs": 40, "data": 50,
+                "app_log": 7, "postgres_log": 7, "redis_log": 7,
+            })
+            self.assertEqual(collector.cpr_sizes(root / "absent"), {})
+            self.assertIsNone(collector.cpr_sizes(root / "logs")["postgres"])
+
     def test_collect_adds_just_metadata_bytes(self):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(collector, "docker_log_size", return_value=4):
             root = pathlib.Path(temp)

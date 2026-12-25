@@ -20,7 +20,7 @@ func snapshotDeploymentConfig(sources []Source, policy *PortalRestorePolicy, wor
 		return nil, errors.New("备份必须配置后台恢复策略")
 	}
 	for _, source := range sources {
-		if source.Name == restorePolicySnapshotName || source.Name == sourcesSnapshotName || source.Name == backupSettingsName || source.Name == credentialsSnapshotName || allowedHostTaskName(source.Name) {
+		if _, reserved := cprFiles[source.Name]; reserved || source.Name == restorePolicySnapshotName || source.Name == sourcesSnapshotName || source.Name == backupSettingsName || source.Name == credentialsSnapshotName || allowedHostTaskName(source.Name) {
 			return nil, errors.New("后台配置快照由备份任务自动生成，请勿写入 sources.json")
 		}
 	}

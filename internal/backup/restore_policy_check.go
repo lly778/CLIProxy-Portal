@@ -67,7 +67,7 @@ func CheckRestorePolicy(ctx context.Context, file, mode string) error {
 	if err != nil {
 		return err
 	}
-	return (&dockerPortal{policy: p, rebuild: mode == RebuildRestoreMode}).checkRestorePolicy(ctx, mode)
+	return (&dockerPortal{policy: p, cpr: mode == CPRRestoreMode, rebuild: mode == RebuildRestoreMode}).checkRestorePolicy(ctx, mode)
 }
 
 func (d *dockerPortal) checkRestorePolicy(ctx context.Context, mode string) error {

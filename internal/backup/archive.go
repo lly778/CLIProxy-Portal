@@ -58,6 +58,9 @@ func validateSources(sources []Source) error {
 	allowed[backupSettingsName] = true
 	allowed[restorePolicySnapshotName], allowed[sourcesSnapshotName] = true, true
 	allowed[credentialsSnapshotName] = true
+	for name := range cprFiles {
+		allowed[name] = true
+	}
 	for _, source := range sources {
 		if seen[source.Name] || (!allowed[source.Name] && !allowedHostTaskName(source.Name)) {
 			return errors.New("备份来源不可重复或超出灾备范围")
@@ -258,6 +261,9 @@ func createArchive(ctx context.Context, sources []Source, dir string, key []byte
 		if err = validateManagerBackupIntegrity(ctx, stage, false, false); err != nil {
 			return "", m, err
 		}
+	}
+	if _, err = cprBundle(stage); err != nil {
+		return "", m, err
 	}
 	if err = validateDeploymentSnapshot(stage); err != nil {
 		return "", m, err
@@ -596,6 +602,9 @@ func Restore(ctx context.Context, file, keyFile, output string) error {
 	}
 	// Manifest verification above already quick_checked the restored database.
 	if err = validateManagerBackupIntegrity(ctx, dir, false, false); err != nil {
+		return err
+	}
+	if _, err = cprBundle(dir); err != nil {
 		return err
 	}
 	if err = validateDeploymentSnapshot(dir); err != nil {

@@ -174,8 +174,7 @@
   {{if .Error}}<div class="alert danger" role="alert">{{.Error}}</div>{{end}}
   {{if and (not .Ready) (not .Error)}}<p class="alert warning">CPR 暂无可用上游账号，请先在 CPR 管理页添加并启用账号。</p>{{end}}
   <div class="section-head compact">
-    <div><strong>codex-proxy-rs</strong><p class="muted small">上游账号 {{len .Accounts}} 个{{if .KeysKnown}} · 客户端 Key {{.Keys}} 个，已启用 {{.Enabled}} 个{{end}}</p></div>
-    <form method="post" action="/admin/relay"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button class="button secondary" name="action" value="sync">补齐 CPR 缺失的 Key</button></form>
+    <div><strong>codex-proxy-rs</strong><p class="muted small">上游账号 {{len .Accounts}} 个</p></div>
   </div>
   {{range .Accounts}}
     <article class="upstream-row upstream-row-codex">

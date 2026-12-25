@@ -1106,7 +1106,7 @@ func (s *Server) adminSystem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	u := currentUser(r)
-	v := webui.AdminSystemView{LayoutView: s.layout(u, currentToken(r), "系统管理", "admin-system")}
+	v := webui.AdminSystemView{CPRConfigured: s.Keys != nil && s.Keys.Relay != nil, LayoutView: s.layout(u, currentToken(r), "系统管理", "admin-system")}
 	v.Resources = s.resourceView(r.Context())
 	if msg := r.URL.Query().Get("resource_msg"); msg != "" {
 		v.Flash = &webui.FlashView{Kind: "success", Message: msg}
@@ -1134,6 +1134,9 @@ func (s *Server) adminSystem(w http.ResponseWriter, r *http.Request) {
 		names := []string{"门户 SQLite", "CPAMP SQLite", "交互记录存储", "CPA 主日志", "CPA 请求/响应日志", "容器运行日志"}
 		if s.Keys != nil && s.Keys.AGY != nil {
 			names = append(names, "AGY 数据")
+		}
+		if v.CPRConfigured {
+			names = append(names, cprStorageNames...)
 		}
 		v.Storage = compactStorageViews(uncheckedSystemViews(names...))
 	}

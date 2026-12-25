@@ -71,7 +71,18 @@ def directory_size(path):
         return None
 
 
-def collect(cpa_log_dir, agy_data_dir="/var/lib/cliproxy-agy"):
+def cpr_sizes(root):
+    root = pathlib.Path(root)
+    if not root.is_dir() or root.is_symlink():
+        return {}
+    sizes = {name: directory_size(root / name) if (root / name).is_dir() else None
+             for name in ("postgres", "redis", "data", "logs")}
+    for label, service in (("app", "codex-proxy-rs"), ("postgres", "postgres"), ("redis", "redis")):
+        sizes[label + "_log"] = docker_log_size("codex-proxy-rs-" + service + "-1")
+    return sizes
+
+
+def collect(cpa_log_dir, agy_data_dir="/var/lib/cliproxy-agy", cpr_dir="/root/codex-proxy-rs/.runtime"):
     log_dir = pathlib.Path(cpa_log_dir)
     response_sizes = [regular_file_size(path) for path in glob.glob(str(log_dir / "v1-responses-*.log"))]
     return {
@@ -84,6 +95,7 @@ def collect(cpa_log_dir, agy_data_dir="/var/lib/cliproxy-agy"):
         ),
         "container_log_bytes": {label: docker_log_size(name) for label, name in CONTAINERS.items()},
         "agy_data_bytes": directory_size(agy_data_dir),
+        "cpr_bytes": cpr_sizes(cpr_dir),
     }
 
 
@@ -92,9 +104,10 @@ def main():
     parser.add_argument("--cpa-log-dir", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--agy-data-dir", default="/var/lib/cliproxy-agy")
+    parser.add_argument("--cpr-dir", default="/root/codex-proxy-rs/.runtime")
     args = parser.parse_args()
     output = pathlib.Path(args.output)
-    payload = json.dumps(collect(args.cpa_log_dir, args.agy_data_dir), ensure_ascii=False, separators=(",", ":")) + "\n"
+    payload = json.dumps(collect(args.cpa_log_dir, args.agy_data_dir, args.cpr_dir), ensure_ascii=False, separators=(",", ":")) + "\n"
     fd, temporary = tempfile.mkstemp(prefix=".host-log-metrics-", dir=output.parent)
     try:
         os.fchmod(fd, 0o644)

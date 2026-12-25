@@ -41,7 +41,7 @@
   </dialog>
 </section>
 <section class="section" id="storage">
-  <div class="section-head system-section-head system-check-head"><div><h2>存储占用</h2><p class="muted small">门户与 CPAMP 数据库分别统计；交互记录{{if .Resources.AGYConfigured}}、AGY 数据{{end}}与日志文件合并展示。</p></div><form method="post" action="/admin/system/check#storage">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}<input type="hidden" name="check_scope" value="storage"><button class="button secondary" type="submit">立即检查</button></form></div>
+  <div class="section-head system-section-head system-check-head"><div><h2>存储占用</h2><p class="muted small">{{if .CPRConfigured}}门户、CPAMP 和 CPR 存储分别统计。{{else}}门户与 CPAMP 数据库分别统计。{{end}}交互记录{{if .Resources.AGYConfigured}}、AGY 数据{{end}}与日志文件合并展示。</p></div><form method="post" action="/admin/system/check#storage">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}<input type="hidden" name="check_scope" value="storage"><button class="button secondary" type="submit">立即检查</button></form></div>
   <div class="health-grid system-health-grid">
     {{range .Storage}}
     <article class="card health-card system-health-card">
@@ -64,7 +64,7 @@
   </div>
   {{if .Backup.RestoreMessage}}<div class="backup-restore-status"><span class="muted small">最近恢复</span><p>{{.Backup.RestoreMessage}}</p>{{if .Backup.RestoreRollback}}<p class="muted small mono">覆盖前的回退副本：{{.Backup.RestoreRollback}}</p>{{end}}</div>{{end}}
   <dialog class="backup-dialog" id="backup-run-dialog" aria-labelledby="backup-run-title">
-    <h2 id="backup-run-title">备份</h2><p class="muted small">确认后生成加密备份，完成情况会显示在此页面。</p>
+    <h2 id="backup-run-title">备份</h2><p class="muted small">确认后生成加密备份，完成情况会显示在此页面。{{if .CPRConfigured}}本次包括 CPR 的 PostgreSQL、Redis、配置和凭据。{{end}}</p>
     <form method="post" action="/admin/system/backup/run" data-backup-form>
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <label for="backup-run-password">验证管理员密码</label><input id="backup-run-password" type="password" name="admin_password" autocomplete="current-password" required maxlength="1024">
@@ -72,7 +72,7 @@
     </form>
     <details class="backup-settings" {{if not .Backup.Configured}}open{{end}}>
       <summary>备份设置</summary>
-      <p class="field-help">设置 GitHub 私有仓库、访问令牌和每周自动备份计划。仓库、计划及 GitHub、隧道、宿主机监测凭据随加密备份保存；恢复密钥须在服务器之外单独保管。</p>
+      <p class="field-help">设置 GitHub 私有仓库、访问令牌和每周自动备份计划。仓库、计划及 GitHub、隧道、宿主机监测凭据随加密备份保存。{{if .CPRConfigured}}备份还包括 CPR 数据库、Redis、配置及凭据。{{end}}恢复密钥须在服务器之外单独保管。</p>
       <form method="post" action="/admin/system/backup/settings" data-backup-form>
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <label for="backup-repository">GitHub 私有仓库</label><input id="backup-repository" type="text" name="repository" value="{{.Backup.Repository}}" placeholder="owner/repo" autocomplete="off" maxlength="140" required>
@@ -99,8 +99,9 @@
     <form method="post" action="/admin/system/backup/restore" enctype="multipart/form-data" data-backup-form>
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <label for="backup-restore-password">验证管理员密码</label><input id="backup-restore-password" type="password" name="admin_password" autocomplete="current-password" required maxlength="1024">
-      <label for="backup-restore-mode">恢复方式</label><select id="backup-restore-mode" name="restore_mode" required><option value="replace-portal-database">恢复：门户数据库及备份设置</option><option value="rebuild-and-restore">重建并恢复：CPA、CPAMP 及完整数据</option></select>
+      <label for="backup-restore-mode">恢复方式</label><select id="backup-restore-mode" name="restore_mode" required><option value="replace-portal-database">恢复：门户数据库及备份设置</option>{{if .CPRConfigured}}<option value="restore-cpr">仅恢复 CPR 数据、配置及凭据</option>{{end}}<option value="rebuild-and-restore">重建并恢复：CPA、CPAMP{{if .CPRConfigured}}、CPR{{end}} 及完整数据</option></select>
       <p class="muted small">“恢复”仅还原门户数据库及备份设置。“重建并恢复”还会下载指定版本镜像，重建 CPA、CPAMP 并恢复完整数据及管理密钥，自动安装备份定时任务、资源统计和采集服务，还原加密包中的 GitHub、隧道及宿主机监测凭据。</p>
+      {{if .CPRConfigured}}<p class="muted small">完整恢复会一并还原备份中的 CPR，旧备份不影响 CPR。仅恢复 CPR 会覆盖账号、Key、模型配置和 Redis 数据，门户及 CPA 数据保持不变。恢复需要与备份匹配的 CPR 部署。</p>{{end}}
       <label class="backup-confirm"><input type="checkbox" name="confirm" value="replace-current-data" required>我确认执行所选恢复方式，并了解覆盖范围内备份之后的相关修改将丢失</label>
       {{if not .Backup.KeyReady}}<label for="backup-recovery-key">备份恢复密钥</label><input id="backup-recovery-key" type="password" name="recovery_key" autocomplete="off" minlength="64" maxlength="64" required>{{end}}
       <label for="backup-restore-file">加密备份文件</label><input id="backup-restore-file" type="file" name="backup_file" accept=".cbackup" required>

@@ -8,9 +8,23 @@
 docker compose -f compose.prebuilt.yaml -f compose.gateway.yaml -f compose.agy.yaml -f compose.relay.yaml up -d --no-build
 ```
 
-1. 在 CPR 管理页添加上游账号。门户的「上游管理」展示账号状态、额度、Key 数量和配置。首次部署默认使用 CPA / CPAMP。
-2. 按需点击「同步缺失的 Key 到 CPR」。此操作会复制门户有效 Key，不会自动启用已停用的 Key，也不会删除额外 Key。部分完成时可重试。
+1. 在 CPR 管理页添加上游账号。门户的「上游管理」展示账号状态、额度和配置。首次部署默认使用 CPA / CPAMP。
+2. 首次切换前，确认 CPR 中已配置现有的有效门户 Key。
 3. 点击「切换到 CPR」。门户检查正常账号、所有有效门户 Key 及一个 Key 的模型列表。不会自动发送付费生成请求。成功后选择写入门户 SQLite 并立即生效。
 4. 如需回退，点击「切回 CPA / CPAMP」。先切回再移除 Compose 覆盖文件。已选择 CPR 但缺少配置时门户会拒绝启动，以防意外改道。
 
 配置 CPR 后，任一模式下新领取的 Key 都同时写入两端。撤销时先核对并删除 CPR 上的对应副本，再删除 CPA Key。CPR 不可用时撤销可能需要重试。切换至 CPR 后，在原有「配置模型与预设」弹窗中管理启停、别名、保留原名和思考强度上限。两端预设分开展示。模型别名写入 CPR，启停、隐藏原名和思考强度上限由门户网关执行，直连 CPR 不受门户规则限制。默认思考强度沿用客户端模型同步设置。
+
+## 存储与备份
+
+标准 Docker 部署使用 `/root/codex-proxy-rs`。更新门户时同步更新 `ops/collect-host-log-metrics.py` 和 `ops/backup/cliproxy-portal-backup.service`，重新加载 systemd 并启动一次采集服务。系统管理分别显示 PostgreSQL、Redis、运行数据及日志占用。采集文件只包含字节数和时间。
+
+在默认宿主机恢复策略下，安装 CPR 后，手动及定时加密备份均包含 PostgreSQL 逻辑快照、Redis RDB、身份密钥、应用配置、门户管理凭据和部署模板。两个数据库分别在线采集，采集时间可能略有差异。文件日志、临时备份目录不打包。读不到必要数据或隔离恢复验证失败时，任务会报错并停止上传。
+
+可在宿主机执行下列命令检查快照以及隔离恢复，线上容器保持运行，不上传备份。
+
+```sh
+/root/cliproxy-portal/dist/portal-linux-amd64 backup check-cpr --restore-config /etc/cliproxy-portal-backup/restore.json
+```
+
+仅恢复 CPR 时，门户和 CPR 短暂停服，门户数据库、CPA 和 CPAMP 数据不变。完整恢复会同时还原包中的 CPR 数据。旧包不影响 CPR，无法用于单独恢复 CPR。恢复要求宿主机已有与备份匹配的 CPR 容器、Compose 模板和数据库连接配置。迁往新主机时先按原部署配置准备 CPR，并挂载门户管理密钥。后台仅使用本机已批准的容器和镜像，备份内的 Compose 文件只供比对。恢复会先在断网临时容器中导入 PostgreSQL 并重建 Redis AOF，停服后保留原数据回退副本。服务及管理接口检查失败时自动回退。

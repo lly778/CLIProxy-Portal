@@ -100,6 +100,9 @@ func backupSettingsTarget(dir string) restoreTarget {
 
 func restoreTargets(p PortalRestorePolicy, dir, mode string) ([]restoreTarget, error) {
 	targets := p.targets(mode)
+	if mode == CPRRestoreMode {
+		return targets, nil
+	}
 	target := backupSettingsTarget(dir)
 	if !filepath.IsAbs(target.Path) || filepath.Clean(target.Path) != target.Path {
 		return nil, errors.New("备份设置目标目录无效")

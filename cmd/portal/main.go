@@ -115,9 +115,22 @@ func backupCommand(args []string) error {
 		}
 		fmt.Println("恢复密钥已导出；请另行保管，不要仅留在原服务器。")
 		return nil
+	case "check-cpr":
+		policy := fs.String("restore-config", "", "宿主机恢复策略 restore.json")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *policy == "" || fs.NArg() != 0 {
+			return errors.New("请指定 --restore-config")
+		}
+		if err := backup.CheckCPR(ctx, *policy); err != nil {
+			return err
+		}
+		fmt.Println("CPR 配置、PostgreSQL 和 Redis 隔离恢复验证通过。")
+		return nil
 	case "check-restore":
 		policy := fs.String("restore-config", "", "宿主机恢复策略 restore.json")
-		mode := fs.String("mode", backup.RebuildRestoreMode, "rebuild-and-restore 或 replace-portal-database")
+		mode := fs.String("mode", backup.RebuildRestoreMode, "rebuild-and-restore、restore-cpr 或 replace-portal-database")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}

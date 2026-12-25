@@ -35,6 +35,9 @@ func (s *Server) keyReconcileHealthView() webui.HealthCheckView {
 	} else {
 		v.Status, v.StatusLabel = "healthy", "正常"
 		v.Metric, v.Message = "对账正常", "门户与上游 Key 状态已同步"
+		if s.Keys.Relay != nil {
+			v.Message = "门户已核对 CPA 和 CPR 的有效 Key"
+		}
 	}
 	return v
 }

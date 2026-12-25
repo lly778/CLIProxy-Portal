@@ -14,6 +14,7 @@ import (
 const hostLogMetricsMaxAge = 5 * time.Minute
 
 type hostLogMetrics struct {
+	CPRBytes         map[string]*int64 `json:"cpr_bytes"`
 	GeneratedAt      time.Time         `json:"generated_at"`
 	CPAMainLogBytes  *int64            `json:"cpa_main_log_bytes"`
 	CPAResponseBytes *int64            `json:"cpa_response_log_bytes"`
@@ -64,7 +65,7 @@ func (s *Server) hostLogHealthViews() []webui.HealthCheckView {
 		if agyConfigured {
 			views = append(views, newView("AGY 数据"))
 		}
-		return views
+		return s.appendCPRStorage(views, metrics, now)
 	}
 	checkedAt := s.formatTime(metrics.GeneratedAt)
 	if metrics.CPAMainLogBytes != nil {
@@ -109,6 +110,47 @@ func (s *Server) hostLogHealthViews() []webui.HealthCheckView {
 			v.StorageBytes, v.StorageSizeKnown = *metrics.AGYDataBytes, true
 			v.Status, v.StatusLabel, v.Metric = "healthy", "正常", fileSizeLabel(*metrics.AGYDataBytes)
 			v.Message, v.CheckedAt = "AGY 数据目录 · 含会话、恢复索引及文件日志", checkedAt
+		}
+		views = append(views, v)
+	}
+	return s.appendCPRStorage(views, metrics, now)
+}
+
+var cprStorageNames = []string{"CPR PostgreSQL", "CPR Redis", "CPR 运行数据"}
+
+func (s *Server) appendCPRStorage(views []webui.HealthCheckView, metrics hostLogMetrics, now time.Time) []webui.HealthCheckView {
+	if s.Keys == nil || s.Keys.Relay == nil {
+		return views
+	}
+	if !metrics.GeneratedAt.IsZero() {
+		now = metrics.GeneratedAt
+	}
+	for i, group := range []struct {
+		message string
+		keys    []string
+	}{
+		{"数据库文件及 WAL", []string{"postgres"}},
+		{"Redis 数据目录，含 RDB 和 AOF", []string{"redis"}},
+		{"运行文件及日志", []string{"data", "logs", "app_log", "postgres_log", "redis_log"}},
+	} {
+		v := webui.HealthCheckView{Component: cprStorageNames[i], Status: "warning", StatusLabel: "待采集", Metric: "—", Message: "CPR 存储占用数据暂不可用", CheckedAt: s.formatTime(now)}
+		var size int64
+		complete := true
+		for _, key := range group.keys {
+			n := metrics.CPRBytes[key]
+			if n == nil || *n < 0 || size > (1<<63-1)-*n {
+				complete = false
+				break
+			}
+			size += *n
+		}
+		if complete {
+			v.StorageBytes, v.StorageSizeKnown = size, true
+			v.Status, v.StatusLabel, v.Metric, v.Message = "healthy", "正常", fileSizeLabel(size), group.message
+			if i == 2 {
+				data := *metrics.CPRBytes["data"]
+				v.Message = fmt.Sprintf("运行文件 %s · 应用及容器日志 %s", fileSizeLabel(data), fileSizeLabel(size-data))
+			}
 		}
 		views = append(views, v)
 	}

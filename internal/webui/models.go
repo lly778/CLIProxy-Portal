@@ -566,10 +566,9 @@ type RelayAccount struct {
 	Stale                       bool
 }
 type RelayPanel struct {
-	Active, Ready, KeysKnown bool
-	Error, Notice            string
-	Accounts                 []RelayAccount
-	Keys, Enabled            int
+	Active, Ready bool
+	Error, Notice string
+	Accounts      []RelayAccount
 }
 type AdminUpstreamsView struct {
 	Relay                *RelayPanel
@@ -679,6 +678,7 @@ type AdminPolicyView struct {
 }
 
 type AdminSystemView struct {
+	CPRConfigured bool
 	LayoutView
 	Resources  ResourceView
 	Backup     BackupView
