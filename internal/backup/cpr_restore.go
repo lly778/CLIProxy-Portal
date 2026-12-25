@@ -100,6 +100,17 @@ func stageCPRVolume(ctx context.Context, archive, src, dst string, cold *cprBoot
 	if err := os.Chown(dst, 999, group); err != nil {
 		return err
 	}
+	if err := runCPRIsolated(ctx, container, dst, mount, group, script, stdin, nil, cold); err != nil {
+		return errors.New("CPR 隔离恢复验证失败 " + archive)
+	}
+	if _, err := dataSize(dst); err != nil {
+		return err
+	}
+	return syncDirectory(dst)
+}
+
+// Only mount a private working directory, never the installed data directory.
+func runCPRIsolated(ctx context.Context, container, dst, mount string, group int, script string, stdin io.Reader, stdout io.Writer, cold *cprBootstrap) error {
 	args := []string{"inspect", "--format", "{{.Image}}", container}
 	if cold != nil {
 		args = []string{"image", "inspect", "--format", "{{.Id}}", cprBootstrapImages[container]}
@@ -119,14 +130,8 @@ func stageCPRVolume(ctx context.Context, archive, src, dst string, cold *cprBoot
 		}
 	}()
 	cmd := cprDocker(ctx, "run", "--rm", "--cidfile", cid, "--network=none", "--pull=never", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=32m", "--memory=256m", "--cpus=0.5", "--pids-limit=96", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", fmt.Sprintf("999:%d", group), "-i", "--volume", dst+":"+mount, "--entrypoint", "sh", image, "-ec", script)
-	cmd.Stdin = stdin
-	if err = cmd.Run(); err != nil {
-		return errors.New("CPR 隔离恢复验证失败 " + archive)
-	}
-	if _, err = dataSize(dst); err != nil {
-		return err
-	}
-	return syncDirectory(dst)
+	cmd.Stdin, cmd.Stdout = stdin, stdout
+	return cmd.Run()
 }
 
 func stageCPRTarget(ctx context.Context, target restoreTarget, src, dst string, cold *cprBootstrap) error {

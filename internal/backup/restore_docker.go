@@ -30,9 +30,11 @@ type dockerPortal struct {
 	portalHostMetrics string
 }
 type portalInspection struct {
+	ID    string
 	State struct {
-		Running bool
-		Health  *struct{ Status string }
+		Running            bool
+		Status, FinishedAt string
+		Health             *struct{ Status string }
 	}
 	Mounts []struct {
 		Name        string
@@ -52,7 +54,7 @@ func (d *dockerPortal) inspect(ctx context.Context) (portalInspection, error) {
 func (d *dockerPortal) inspectContainer(ctx context.Context, container string) (portalInspection, error) {
 	var info portalInspection
 	// Inspect in memory only; never log environment values or raw output.
-	data, err := d.output(ctx, "inspect", "--format", `{"State":{{json .State}},"Mounts":{{json .Mounts}},"Env":{{json .Config.Env}},"Labels":{{json .Config.Labels}}}`, container)
+	data, err := d.output(ctx, "inspect", "--format", `{"ID":{{json .Id}},"State":{{json .State}},"Mounts":{{json .Mounts}},"Env":{{json .Config.Env}},"Labels":{{json .Config.Labels}}}`, container)
 	if err != nil || json.Unmarshal(data, &info) != nil {
 		return info, errors.New("门户容器状态无法确认")
 	}

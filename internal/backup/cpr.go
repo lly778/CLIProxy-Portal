@@ -234,20 +234,19 @@ func cprSnapshot(ctx context.Context, p PortalRestorePolicy, work string) ([]Sou
 				return nil, errors.New("CPR 配置或身份凭据快照失败")
 			}
 		} else {
-			cmd := cprDocker(ctx, "exec", "-i", cprDB, "sh", "-ec", `export PGPASSWORD="$POSTGRES_PASSWORD"; exec pg_dump -Fc --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"`)
-			if name == cprRDB {
-				cmd = cprDocker(ctx, "exec", "-i", cprCache, "sh", "-ec", `IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec redis-cli --rdb -`)
-				cmd.Stdin = strings.NewReader(password + "\n")
-			}
 			file, e := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 			if e != nil {
 				return nil, e
 			}
-			cmd.Stdout = &limitedWriter{remaining: maxArchiveSize, writer: &spaceCheckedWriter{
+			out := &limitedWriter{remaining: maxArchiveSize, writer: &spaceCheckedWriter{
 				writer: file, check: func(required int64) error { return requireSpace(work, required) },
 			}}
-			e = cmd.Run()
-			if file.Close() != nil || e != nil {
+			e = d.exportCPR(ctx, name, password, args, out)
+			closeErr := file.Close()
+			if e != nil {
+				return nil, e
+			}
+			if closeErr != nil {
 				return nil, errors.New("CPR 导出失败 " + name)
 			}
 		}

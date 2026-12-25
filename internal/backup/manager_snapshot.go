@@ -159,7 +159,36 @@ func (d *dockerPortal) resumeManager(ctx context.Context) error {
 	}
 }
 
+// Reject a restart or replacement during an offline snapshot. A stopped
+// service belongs to the operator, never to the pause recovery journal.
+func (d *dockerPortal) whileStopped(ctx context.Context, name string, before portalInspection, collect func() error) error {
+	if before.State.Running || before.State.Status != "exited" || before.ID == "" || before.State.FinishedAt == "" {
+		return errors.New("容器未正常停稳，未采集离线快照 " + name)
+	}
+	if err := collect(); err != nil {
+		return err
+	}
+	after, err := d.inspectContainer(ctx, name)
+	if err != nil || after.ID != before.ID || after.State.Running || after.State.Status != "exited" || after.State.FinishedAt != before.State.FinishedAt {
+		return errors.New("采集离线快照期间容器状态发生变化，请重试 " + name)
+	}
+	return nil
+}
+
 func (d *dockerPortal) withManagerSnapshot(ctx context.Context, state string, collect func() error) (result error) {
+	info, err := d.inspectContainer(ctx, d.policy.ManagerContainer)
+	if err != nil {
+		return err
+	}
+	if !info.State.Running {
+		if ManagerBackupPending(state) {
+			return errors.New("CPAMP 已有未完成的快照暂停记录")
+		}
+		if err := d.verifyManagerStorage(ctx, false); err != nil {
+			return err
+		}
+		return d.whileStopped(ctx, d.policy.ManagerContainer, info, collect)
+	}
 	if err := d.verifyManagerStorage(ctx, true); err != nil {
 		return err
 	}
@@ -205,7 +234,7 @@ func (d *dockerPortal) withManagerSnapshot(ctx context.Context, state string, co
 	if _, err = d.output(ctx, "stop", "--time", "30", d.policy.ManagerContainer); err != nil {
 		return errors.New("CPAMP 无法暂停，未生成快照")
 	}
-	info, err := d.inspectContainer(ctx, d.policy.ManagerContainer)
+	info, err = d.inspectContainer(ctx, d.policy.ManagerContainer)
 	if err != nil || info.State.Running {
 		return errors.New("CPAMP 尚未停止，未生成快照")
 	}

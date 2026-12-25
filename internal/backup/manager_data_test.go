@@ -121,7 +121,7 @@ func TestManagerSnapshotIncludesCommittedWALAndDataKeyNotArchives(t *testing.T) 
 
 func fakeManager(t *testing.T, p PortalRestorePolicy, failure string) (*dockerPortal, *[]string) {
 	t.Helper()
-	running := true
+	running := failure != "stopped"
 	commands := []string{}
 	d := &dockerPortal{policy: p}
 	d.execute = func(_ context.Context, args ...string) ([]byte, error) {
@@ -155,8 +155,13 @@ func fakeManager(t *testing.T, p PortalRestorePolicy, failure string) (*dockerPo
 			if failure == "mount" {
 				source += "-wrong"
 			}
+			status := "running"
+			if !running {
+				status = "exited"
+			}
 			return json.Marshal(map[string]any{
-				"State":  map[string]any{"Running": running, "Health": map[string]string{"Status": "healthy"}},
+				"ID":     "manager",
+				"State":  map[string]any{"Running": running, "Status": status, "FinishedAt": "2026-12-20T00:00:00Z", "Health": map[string]string{"Status": "healthy"}},
 				"Mounts": []map[string]any{{"Source": source, "Destination": "/data", "RW": true, "Name": p.ManagerVolume, "Type": "volume"}},
 				"Env":    []string{"USAGE_DB_PATH=/data/usage.sqlite", "CPA_MANAGER_DATA_KEY_PATH=/data/data.key"},
 				"Labels": map[string]string{"com.docker.compose.project": p.ProjectName, "com.docker.compose.service": p.ManagerService},
@@ -166,6 +171,40 @@ func fakeManager(t *testing.T, p PortalRestorePolicy, failure string) (*dockerPo
 		return nil, nil
 	}
 	return d, &commands
+}
+
+func TestStoppedManagerSnapshotNeverStartsService(t *testing.T) {
+	for _, want := range []error{nil, context.Canceled} {
+		state, _, p := restoreFixture(t)
+		d, commands := fakeManager(t, p, "stopped")
+		collected := false
+		err := d.withManagerSnapshot(t.Context(), state, func() error {
+			collected = true
+			if ManagerBackupPending(state) {
+				t.Fatal("unexpected recovery journal for a stopped manager")
+			}
+			return want
+		})
+		if !collected || !errors.Is(err, want) || ManagerBackupPending(state) {
+			t.Fatal("offline manager snapshot", err)
+		}
+		for _, cmd := range *commands {
+			if !strings.HasPrefix(cmd, "inspect ") && !strings.HasPrefix(cmd, "ps ") {
+				t.Fatal("touched stopped service", cmd)
+			}
+		}
+	}
+}
+
+func TestSnapshotRejectsRestartedContainer(t *testing.T) {
+	d := &dockerPortal{execute: func(context.Context, ...string) ([]byte, error) {
+		return []byte(`{"ID":"test","State":{"Status":"exited","FinishedAt":"later"}}`), nil
+	}}
+	initial := portalInspection{ID: "test"}
+	initial.State.Status, initial.State.FinishedAt = "exited", "earlier"
+	if err := d.whileStopped(t.Context(), "test", initial, func() error { return nil }); err == nil {
+		t.Fatal("service restarted during snapshot")
+	}
 }
 
 func TestManagerPauseResumesOnSnapshotErrorAndCancellation(t *testing.T) {
