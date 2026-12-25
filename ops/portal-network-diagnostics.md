@@ -1,62 +1,71 @@
-# Windows 到门户的网络诊断
+# Windows 到门户网关的网络诊断
 
-需要 Windows PowerShell 5.1 和系统 `curl.exe`（7.75 或以上，8.10 或以上能记录客户端最后字节发送时间）。不需要 Python、Node.js、管理员权限，不更改服务器、路由器、代理或网络配置。
+[部署与地址](deployment.md) · [用量、日志和耗时](relay.md#用量日志和耗时) · [诊断脚本](Test-PortalNetwork.ps1)
 
-将 `Test-PortalNetwork.ps1` 和 `Run-PortalNetwork.cmd` 放在同一文件夹，双击 CMD 即可运行。运行时输入**门户 API Key**，输入隐藏；不是管理 Key。结果保存在脚本文件夹下的新建 `portal-network-日期-随机ID` 文件夹中。也可以在 PowerShell 中执行下面的命令。
+当客户端长时间等待首字节、上传大请求很慢或偶发超时时，可以在同一台电脑上对比小请求、连接复用和大请求。工具需要 Windows PowerShell 5.1 和 `curl.exe` 7.75 以上版本。要区分本机发送时间和发送后的等待时间，请使用 curl 8.10 或更高版本。
 
-## 同一台电脑对比原网络与热点
+## 先确认目标地址
 
-在原网络执行：
+将 [Run-PortalNetwork.cmd](Run-PortalNetwork.cmd) 和 [Test-PortalNetwork.ps1](Test-PortalNetwork.ps1) 放在同一目录，在该目录打开 PowerShell。每次都显式指定 `-BaseUrl`，把示例地址换成自己的 HTTPS 模型网关。脚本自带预设地址，直接双击可能连到其他服务。地址省略 `/v1` 时脚本自动补齐。
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-PortalNetwork.ps1 -Label original -CompareIp 212.135.210.56
-```
-
-然后切换手机热点，其他设置保持相同，再执行：
+**先检查当前进程是否设置了 `PORTAL_DIAG_API_KEY`。** 即使指定 `-SkipUpload` 或 `-NoPrompt`，脚本仍会把已有环境变量中的 Key 用于 GET。以下命令在检测到该变量时会跳过本次检查，不输出 Key。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-PortalNetwork.ps1 -Label hotspot -CompareIp 212.135.210.56
+$api = 'https://api.example.com/v1'
+if ($env:PORTAL_DIAG_API_KEY) {
+    Write-Warning '当前会话已设置诊断 Key，请先确认目标和凭据。'
+} else {
+    .\Run-PortalNetwork.cmd -BaseUrl $api -Label check -SkipUpload -NoPrompt
+}
 ```
 
-`212.135.210.56` 是本次排查的门户源站 IP；以后源站变化时需要替换。`-CompareIp` 在保留原 Host 和 HTTPS SNI 的情况下固定连接地址，用来与正常 DNS 路径对比。它并不绕过系统 TUN。
+未带 Key 收到 HTTP 401，说明请求已抵达需要鉴权的入口。遇到 404 或重定向，先核对域名、端口和反向代理路径。
 
-脚本绕过 curl 配置文件、显式 HTTP 环境代理和系统 HTTP 代理。**Clash/VPN 的 TUN 仍可能接管连接**；报告会记录可能的代理进程、活动接口 MTU、DNS 结果和实际连接 IP。不要把存在代理进程本身当作已走代理的证明。为了对比未使用 Clash 的网络，可自行退出 Clash/TUN 后在两种网络下测试；脚本不会替你关闭它。
+## 对比原网络与手机热点
 
-## 测试内容与日志影响
+确认目标可信、网关会拒绝未知模型后再做上传测试。用同一台电脑、同一个门户用户的 API Key 和相同的客户端设置。没有预设环境变量时，按提示隐藏输入 Key。请勿输入管理密钥。
 
-- DNS 解析、每个候选 IP 三次 TCP 握手、ICMP 探测。
-- 模型列表小 GET，以及同一个 curl 进程中的三个连续 GET，观察连接复用。
-- 1KB、64KB、**241877 字节（约 242KB）**的完整 JSON 上传，每个尺寸默认两次。
-- 每次 HTTP 请求默认超时 60 秒，不重试、不跟随重定向。
-
-上传调用 `/v1/chat/completions`，使用 `__portal_network_diagnostic_时间_ID` 这个不存在的模型名。**预期 HTTP 400 会写入 CPA 访问/错误日志**，它是诊断请求，不是真实模型故障。诊断不会调用真实模型，也不会提交你的聊天记录。请求大小使用公开随机填充内容构造；不存在模型由 CPA 拒绝。只在携带 Key 的模型列表返回 200 后进行上传测试。
-
-预期 400 的响应必须包含本轮诊断模型名，报告才将 `diagnostic_body_confirmed` 设为 true。这说明应用解析到了该 JSON 请求，结合全长上传计数可检查完整请求的往返耗时；这不是独立的“门户接收完最后字节”时间戳。
-
-只有连通性检查，不进行上传：
+1. 在原网络执行第一条命令。
+2. 切换到手机热点，等待网络稳定后执行第二条命令。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-PortalNetwork.ps1 -SkipUpload -NoPrompt
+.\Run-PortalNetwork.cmd -BaseUrl $api -Label original
+.\Run-PortalNetwork.cmd -BaseUrl $api -Label hotspot
 ```
 
-无 Key 时 HTTP 401 是正常的鉴权响应，只能证明 API 地址有响应，不能测出大请求上传质量。
+如需比较 DNS 解析结果与指定地址，把 `192.0.2.10` 换成已核实的网关 IP。`-CompareIp` 会增加一组固定 IP 请求，保留原 Host 和 HTTPS SNI。
 
-## 报告
+```powershell
+.\Run-PortalNetwork.cmd -BaseUrl $api -Label compare -CompareIp 192.0.2.10
+```
 
-- `summary.txt`：每种路径、测试和大小的成功数、成功请求耗时中位数，以及解释。
-- `timings.csv`：可用 Excel 打开的逐请求时间、状态码、IP、端口和 CPA trace ID。
-- `report.json`：同样的明细，加环境和基础探测信息，适合后续服务器日志对照。
-- `traceroute.txt`：只有添加 `-TraceRoute` 才生成，最长等待约 25 秒。
+curl 会忽略配置文件并禁用显式代理。系统 VPN、TUN 仍可能接管连接。报告列出的进程只能作为线索，请同时检查实际连接 IP、接口和 DNS 结果。
 
-报告不保存 Key、完整请求头或实际聊天内容。Key 通过进程标准输入传递给 curl，不写入 curl 命令行或配置文件；也可通过已有进程的 `PORTAL_DIAG_API_KEY` 环境变量提供。请求体和临时响应在本次结束时删除。报告包含 IP、接口名、时间和诊断错误内容。
+## 每轮会产生什么请求
 
-## 时间字段怎样理解
+- 脚本检查 DNS、TCP 握手与 ICMP，然后请求 `/v1/models`，并在同一个 curl 进程中连续执行三次 GET 观察连接复用。
+- 只有提供 Key、允许上传且当前路径至少一次模型列表请求成功返回 200 时，才向 `/v1/chat/completions` 发送诊断 JSON。默认大小为 1,024、65,536 和 241,877 字节，每种大小发送两次。
+- 上传使用带有本轮 ID 的 `__portal_network_diagnostic_` 开头的模型名。网关或上游可能记录失败。若存在未知模型兜底路由，请使用 `-SkipUpload` 避免真实推理和费用。
+- 只有 curl 正常退出、上传字节数符合预期、HTTP 400 且响应正文包含本轮模型名时，`diagnostic_body_confirmed` 才为真。其他返回值要结合网关策略判断，通用的 400 或 404 无法证明已读完诊断正文。
+
+每个 HTTP 请求默认超时 60 秒，不自动重试或跟随重定向。`-Repeat` 调整单次 GET 和各尺寸上传的重复次数，`-TimeoutSeconds` 调整超时。指定自定义大小时，在允许执行脚本的 PowerShell 会话中直接向 `.ps1` 传递数组，例如 `-UploadBytes 1024,65536`。
+
+## 从报告定位慢在哪一步
+
+默认在工作目录新建 `portal-network-<运行 ID>`。CMD 启动器将工作目录设为脚本所在目录。`-OutputDirectory` 必须指定尚不存在的目录。
+
+| 文件 | 先看什么 |
+| --- | --- |
+| `summary.txt` | 按路径、类型和大小查看成功数及耗时中位数 |
+| `timings.csv` | 按请求对比状态码、耗时、实际 IP、端口和可选的 CPA trace ID |
+| `report.json` | 结合运行环境、接口、DNS 与探测信息核对逐笔数据 |
+| `traceroute.txt` | 仅指定 `-TraceRoute` 时采集，缺失跳点无法单独证明 TCP 丢包 |
 
 | 字段 | 含义 |
 | --- | --- |
 | `dns_ms` | 本次 curl DNS 耗时，可能命中系统缓存 |
-| `tcp_ms` | DNS 完成到 TCP 建连的时间；复用连接通常为 0 |
-| `tls_ms` | HTTPS 握手时间；目前 HTTP 入口为 0 |
+| `tcp_ms` | DNS 完成到 TCP 建连的时间，复用连接通常为 0 |
+| `tls_ms` | HTTPS 握手时间，明文 HTTP 为 0 |
 | `request_ready_ms` | 从请求开始到准备传输的累计时间 |
 | `local_send_complete_ms` | 从请求开始到 libcurl 发送最后一个字节的累计时间 |
 | `local_send_phase_ms` | 准备传输到 libcurl 发送最后一个字节的时间 |
@@ -65,20 +74,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-PortalNetwork.ps1
 | `response_receive_ms` | 首字节到 curl 接收结束的时间 |
 | `total_ms` | 整次 HTTP 请求的累计耗时 |
 
-`local_send_complete_ms` **不是服务端收齐时间或 TCP ACK 时间**。即使它很短，请求数据仍可能在系统发送队列或网络中。`after_local_send_to_first_byte_ms` 包含后续网络传输、代理、服务器处理和响应返回，不能直接称作“服务器等待时间”。旧版 curl 没有最后字节指标时对应字段留空，不猜测。超时/失败的未完成阶段可能显示 0 或空值。
+发送完成表示 libcurl 已经交出最后一个字节，数据仍可能在本机发送队列或网络中。该值不能用作 TCP 确认或网关收齐请求的时间。发送后的等待还包括网络传输、代理转发、服务端处理和回程。字段定义见 [curl 时间指标](https://curl.se/docs/manpage.html#-w)。
 
-## 判断依据
+| 现象 | 下一步 |
+| --- | --- |
+| 首次 GET 慢，复用连接快 | 对比 DNS、TCP 和 TLS。长时间 SSE 还需单独观察 |
+| 固定 IP 后明显改善 | 检查解析结果、不同入口的路由和代理 fake-IP |
+| 小 GET 很快，大请求很慢且收到预期 400 | 对照发送阶段与首字节等待，核对服务端读完请求的时间 |
+| 原网络慢，热点稳定 | 检查原网络的路由器、代理、链路和带宽 |
+| 两轮都快，只有真实推理慢 | 核对客户端实际路径、协议、请求体大小、上游队列与生成耗时 |
 
-- 原网络出现慢上传/超时，而热点同一命令稳定：支持问题与原网络路径有关，仍需区分电脑设置、路由器、运营商、丢包和限速。
-- 固定 IP 路径显著改善：优先检查 DNS、解析结果与代理 fake-IP；仍不能直接断言 DNS 是唯一原因。
-- 小 GET 很快、大请求很慢，且得到预期诊断 400：复现了**无需模型推理就慢**的情况。服务端处理和往返链路都在测量范围内，需要服务端读完请求时间或抓包进一步定位。
-- 两种网络的诊断都很快，只有 Codex 慢：检查客户端实际代理路径、请求大小/协议和真实模型调用；不能据此证明所有时段网络都正常。
-- 首次 GET 慢、复用 GET 快：建连阶段值得关注，但连续三次 GET 不等于长时间 SSE 连接测试。
-- 401/403：鉴权问题；404/重定向：地址/入口问题；400 只有匹配诊断模型名才视为预期。
-- ICMP 不通、traceroute 星号不等于实际 TCP 丢包。脚本不采集包级重传，不能仅靠客户端结果确定是哪一跳故障。
-
-拿两轮的整个报告文件夹做对比；服务器可按 `run_id`（也在诊断模型名和请求头中）、本地带时区时间、`cpa_trace_id` 和来源端口关联日志。失败请求可能没有 CPA trace ID，也未必出现在全局用量日志中。
-
-可选参数：`-BaseUrl`、`-Label`、`-CompareIp`、`-Repeat`、`-TimeoutSeconds`、`-UploadBytes`、`-OutputDirectory`、`-SkipUpload`、`-TraceRoute`、`-NoPrompt`。每轮输出目录必须是新目录，防止覆盖旧报告。
-
-时间指标定义见 [curl 官方手册](https://curl.se/docs/manpage.html#-w)。
+关联日志时使用 `run_id`、带时区的时间和来源端口。有 `cpa_trace_id` 时可进一步核对 CPA 记录。诊断失败可能没有用量记录。脚本通过标准输入把 Key 交给 curl，结束时清理临时请求与响应。对外分享前请检查报告中的地址、接口、进程信息和路径。

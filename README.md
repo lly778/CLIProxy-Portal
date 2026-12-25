@@ -1,239 +1,111 @@
 # CLIProxy Portal
 
-为 CLIProxyAPI（CPA）和 CPA-Manager-Plus（CPAMP）提供多用户管理门户，集中处理账号审批、API Key、模型配置、用量查询和系统维护。
+CLIProxy Portal 是一个多用户模型服务门户。管理员可以审批账号、管理上游、发布模型并查看全局用量。用户登录后领取自己的 API Key，用同一个网关地址访问获准的模型。
 
-项目使用 Go、服务端渲染页面和 SQLite WAL，前端资源嵌入单个可执行文件。运行时无需 Node.js、Redis 或独立数据库服务；可通过可选网关代理模型请求，也可通过 ACP 桥接接入外部 Antigravity CLI。
+门户支持 **CPA / CPAMP** 和 **codex-proxy-rs（CPR）**。两套后端可以同时部署，也可以在切换后只运行选中的一套。可选的 Antigravity CLI（AGY）独立处理自己的模型请求。
 
-## 主要功能
+[部署门户](ops/deployment.md) · [切换后端](ops/relay.md) · [同步 Codex](internal/clientsync/README.md) · [备份与恢复](ops/backup/README.md)
 
-| 功能 | 说明 |
-| --- | --- |
-| 账号与权限 | 手机号注册、人工审批、角色管理、停用与恢复、密码重置 |
-| API Key | 用户自助领取与撤销，密码确认，每位批准用户最多一个有效 Key |
-| 用量与日志 | 个人及全局请求、Token、成功率、模型排行、趋势与请求日志 |
-| 上游管理 | OAuth 账号、额度、模型启停、别名、思考强度上限和跨渠道调用预设 |
-| 模型网关 | 转发模型请求，提供加密交互记录、分段耗时和资源准入保护 |
-| Antigravity ACP | 通过 agy/ 模型接入外部 CLI，支持客户端工具回传、图片、长对话和中断续接 |
-| Codex 配置同步 | 下载单个批处理脚本，同步管理员选定的模型、默认模型和思考强度 |
-| 资源监测 | CPU、内存、并发、历史趋势、自动暂停与恢复，以及可选 ESXi 宿主机监测 |
-| 备份与恢复 | 加密备份到 GitHub 私有仓库 Releases，支持门户恢复及配套上游重建 |
+## 先选接入方式
 
-页面适配桌面与移动端。上游账号额度由用户共享，门户中的额度展示不等于个人配额。
-
-## 架构与职责
-
-| 组件 | 职责 |
-| --- | --- |
-| CLIProxy Portal | 用户、权限、Key 生命周期、配置界面、统计与可选请求网关 |
-| CPA | 常规模型请求、凭证调度和实际生成 |
-| CPAMP | 向门户提供 CPA 管理接口与用量数据 |
-| Antigravity CLI（可选） | 通过门户内置 ACP/MCP 桥接提供独立的 agy/ 模型通道 |
-
-不开启网关时，模型客户端直接请求 CPA，门户通过 CPAMP 管理配置和查询用量。开启网关后，客户端请求先经过门户，再转发到 CPA 或已配置的 AGY 通道。网关侧的交互记录、请求耗时和资源保护要求流量经过门户。
-
-CPA 渠道的新增授权在 CPAMP 完成；AGY 的登录与账号切换在门户管理界面完成。文件、终端和电脑操作由客户端提供的执行器处理，门户不会因此获得客户端项目文件。
-
-## 快速开始
-
-### 环境要求
-
-- 可用的 CPA 和 CPAMP Full/Manager Server，以及 CPAMP 管理员 Key。
-- Linux、Docker Engine 和 Docker Compose。默认 Compose 使用 systemd slice 与 cgroup v2；其他环境需调整相关配置。
-- 在本机编译时需要 Go 1.24 或更高版本；也可以使用 Docker 源码构建。
-- 门户能够访问 CPAMP；启用网关时，还需能够访问 CPA 内部接口。
-
-以下以 Linux x86_64 和预编译方式为例。命令在项目根目录执行，地址、网络和凭据由安装者配置。
-
-### 1. 获取源码并编译
-
-```bash
-git clone https://github.com/lly778/CLIProxy-Portal.git
-cd CLIProxy-Portal
-cp .env.example .env
-mkdir -p dist data secrets
-chmod 700 secrets
-
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go build -trimpath -ldflags="-s -w" -o dist/portal-linux-amd64 ./cmd/portal
-```
-
-ARM64 将 `GOARCH` 改为 `arm64`，输出为 `dist/portal-linux-arm64`，并在 `.env` 设置 `PORTAL_BINARY=portal-linux-arm64`。
-
-### 2. 配置地址与密钥
-
-编辑 `.env`，区分对外地址和服务间地址：
-
-| 配置 | 用途 | 示例 |
+| 使用场景 | 组件 | 客户端请求发往 |
 | --- | --- | --- |
-| `PORTAL_EXTERNAL_URL` | 浏览器访问门户的地址 | `https://portal.example.com` |
-| `CPA_API_BASE_URL` | 展示给客户端的模型 API 地址，不带末尾 /v1 | `https://api.example.com` |
-| `CPAMP_BASE_URL` | 门户访问 CPAMP 的内部地址 | `http://host.docker.internal:18317` |
-| `CPA_UPSTREAM_URL` | 网关访问 CPA 的内部地址，启用网关时使用 | `http://cli-proxy-api:8317` |
+| 已有 CPA，只需要账号、Key 和用量管理 | 门户、CLIProxyAPI（CPA）、CPA-Manager-Plus（CPAMP） | CPA |
+| 需要统一入口、并发保护、耗时分析和交互下载 | 在上面基础上开启门户网关 | 门户网关 |
+| 需要在 CPA 与 CPR 之间切换 | 门户网关、已配置的 CPA / CPAMP 和 CPR | 门户网关，由管理员选择后端 |
+| 切到 CPR 后节省服务器内存 | 门户网关、CPR 及其 PostgreSQL 和 Redis，保留原 CPA / CPAMP 配置 | 门户网关 |
+| 需要通过 Google 账号使用 AGY 模型 | 给已开启网关的门户加装 Antigravity CLI | 同一个门户网关 |
 
-容器内的 `localhost` 指向容器本身。使用 `host.docker.internal` 或跨 Docker 网络的服务名时，需要确认宿主机端口、服务名和网络可达。
+首次部署默认选择 CPA / CPAMP。已有部署切换到 CPR 后，可停止 CPA 和 CPAMP，保留管理密钥文件、连接配置、网络和持久化数据。CPAMP 停用期间，门户只能展示本地已记录的 CPR 和 AGY 用量，CPA 历史在 CPAMP 恢复后可查。
 
-全新安装生成应用密钥，并保存 CPAMP 管理员 Key：
+### 请求怎么走
 
-```bash
-openssl rand -hex 32 > secrets/portal_app_secret
-read -r -s -p "CPAMP 管理员 Key：" portal_cpamp_key
-printf '\n'
-printf '%s' "$portal_cpamp_key" > secrets/cpamp_admin_key
-unset portal_cpamp_key
-
-chmod 600 secrets/portal_app_secret secrets/cpamp_admin_key
-sudo chown 10001:10001 data secrets/portal_app_secret secrets/cpamp_admin_key
+```mermaid
+flowchart LR
+    user["浏览器"] --> portal["门户管理页面"]
+    portal --> db[("门户 SQLite")]
+    portal --> cpamp["CPAMP 管理与历史用量"]
+    cpamp --> cpa["CPA"]
+    portal --> cpr["CPR"]
+    client["Codex / DSH 等客户端"] --> gateway["门户模型网关"]
+    gateway -->|选用 CPA| cpa
+    gateway -->|选用 CPR| cpr
+    gateway -->|AGY 模型或别名| agy["Antigravity CLI"]
 ```
 
-已有安装应保留原应用密钥，它用于会话安全和交互记录加密。CPAMP 管理员 Key 与用户调用模型的 API Key 用途不同；真实配置、密钥和数据库不应提交到仓库。公网访问使用 HTTPS。
+管理页面和模型网关由同一个 Go 程序提供，分别监听不同端口。页面和静态资源已嵌入程序，门户使用 SQLite WAL。门户本身无需 Node.js 或独立数据库服务。各上游的运行依赖由各自部署提供。
 
-### 3. 准备资源组并启动
+## 第一次使用
 
-默认 Compose 引用了 `cliproxy.slice`，可按仓库模板创建：
+### 管理员
 
-```bash
-sudo install -m 644 ops/cliproxy.slice /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now cliproxy.slice
+1. 按[部署指南](ops/deployment.md)配置门户、内部管理接口和客户端地址，创建首位管理员。
+2. 在「管理中心 → 上游管理」检查账号。CPA 授权从 CPAMP 管理，CPR 账号从 CPR 管理端添加，AGY 登录在门户完成。
+3. 打开「配置模型与预设」，设置模型启停、别名和思考强度上限。需要操作 CPR 时，先按[切换指南](ops/relay.md)核对 Key 并切换。
+4. 在「客户端模型同步」选择要下发的模型、默认模型和各模型的默认思考强度。保存后，用户即可下载同步脚本。
+5. 审批用户，检查「系统管理」中的模型网关、模型上游和 Key 对账。在开放服务前配置[资源保护](ops/resources/README.md)和[备份任务](ops/backup/README.md)。
 
-docker compose -f compose.prebuilt.yaml up -d --build
-docker compose -f compose.prebuilt.yaml ps
-curl -fsS http://127.0.0.1:18080/healthz
-```
+### 使用者
 
-预编译方式只构建运行环境镜像，挂载 `dist/` 中的程序，数据保存在项目的 `data/`。也可使用 `docker compose -f compose.yaml up -d --build` 在 Docker 内编译源码，其数据使用命名卷 `portal-data`。两种方式运行同一个门户服务，切换前需要处理不同的数据挂载。
+1. 注册并等待审批。获批后打开「API Key」，用登录密码确认领取，立即保存完整 Key。每位用户最多持有一把有效 Key。
+2. 打开「可用模型」，复制实际模型名。在客户端填写门户提供的 API 地址和自己的 Key。Codex 用户可按[同步指南](internal/clientsync/README.md)从自己的门户下载 `Sync-Codex.bat`，DSH 用户可参考 [DSH 配置](ops/agy/dsh.md)。
+3. 需要验证链路时点击「测试连接」。这会发出一笔真实的小请求，可能消耗上游额度。
+4. 在个人用量和日志中查看调用情况。上游额度池展示共享账号的剩余额度，所有使用该账号的用户共同消耗。
+5. 如果 Key 遗失或泄漏，请先撤销，再领取新 Key，并更新客户端。完整 Key 仅在领取时展示。撤销也需要验证登录密码。
 
-两种运行镜像均基于 Debian，包含 CA 证书和时区数据，以 UID/GID `10001:10001` 运行。资源组配置及其他环境的调整见 [资源保护与监测](ops/resources/README.md)。备份后台和重建恢复还需按 [备份文档](ops/backup/README.md) 初始化宿主机任务。
+两端都在线时，门户在 CPA 和 CPR 同时处理 Key。只开一端时，另一端的变更会等待管理员[手动同步](ops/relay.md#key-对账和同步)。重新开放上游直连前，请先同步撤销记录，避免旧 Key 仍能使用。
 
-### 4. 创建首位管理员
+## 哪项设置影响实际请求
 
-```bash
-read -r -s -p "初始管理员密码：" portal_initial_password
-printf '\n'
-printf '%s' "$portal_initial_password" > secrets/initial_admin_password
-unset portal_initial_password
-chmod 600 secrets/initial_admin_password
-sudo chown 10001:10001 secrets/initial_admin_password
-
-docker compose -f compose.prebuilt.yaml run --rm \
-  -v "$PWD/secrets/initial_admin_password:/run/secrets/initial_admin_password:ro" \
-  cliproxy-portal create-admin \
-  --phone 13800138000 --name 系统管理员 \
-  --password-file /run/secrets/initial_admin_password
-
-rm -- secrets/initial_admin_password
-```
-
-替换示例手机号和姓名。管理员密码至少 14 个字符，普通用户密码至少 10 个字符，均不能包含完整手机号。创建成功后访问 `/login`；使用其他 Compose 方式时，上述命令需沿用启动服务的文件组合。
-
-## 配置与使用
-
-### 用户和 API Key
-
-用户注册后由管理员审批。获准用户可以在账号页面领取或撤销 Key，操作需要验证登录密码。完整 Key 仅在领取时展示，门户数据库保存哈希与末四位。
-
-接入 CPR 后，CPA / CPAMP 和 CPR 同时在线时，门户会在两端领取或撤销同一把 Key。只有一端在线时，门户先在可用的一端处理，并记录另一端待同步的变更。两个后端都无法读取时，不能领取新 Key，撤销会等待重试。门户不会自动切换模型流量。
-
-两端恢复后，管理员可在「上游管理 → 接入后端」点击「同步 Key」。门户先处理撤销，再补齐有效 Key。同步中断可再次点击，目标后端仍有待同步变更时不能切换过去。门户网关会拒绝已撤销的 Key。若允许用户直连上游，恢复的后端在同步前仍可能接受旧 Key，请在开放直连前完成同步。
-
-门户保留上游已有的手工 Key，不自动绑定到用户。后台对账不会自动补回上游手动删除的 Key。
-
-### 模型、预设与客户端同步
-
-管理员在上游管理中配置模型启停、别名、保留原名和思考强度上限，也可以保存、排序和应用跨渠道预设。预设只保存模型配置，不包含 OAuth 凭证。模型与档位以对应上游的声明为准。
-
-配置客户端可选模型和默认值后，用户可下载 `Sync-Codex.bat` 同步本机 Codex 配置。脚本保留其他配置，验证后应用并生成本地回退副本；API Key 由用户提供或沿用本机已有配置。配置细节见 [Codex 同步说明](internal/clientsync/README.md)。
-
-### 可选模型网关
-
-网关通过 `PORTAL_GATEWAY_LISTEN_ADDR` 启用，`CPA_UPSTREAM_URL` 指向 CPA 内部接口，`CPA_API_BASE_URL` 指向提供给客户端的入口。
-
-仓库提供 [compose.gateway.yaml](compose.gateway.yaml) 作为覆盖示例：默认加入 `cpamp_default` 网络，访问 `cli-proxy-api:8317`，将网关端口发布为宿主机 `8317`。使用前需按实际网络调整，并处理与 CPA 现有端口映射的冲突。
-
-```bash
-docker compose -f compose.prebuilt.yaml -f compose.gateway.yaml up -d --build
-```
-
-网关可记录请求分段耗时、加密保存交互文本，并按权限提供下载。交互记录与 AGY 的完整会话恢复索引是不同数据；系统指令、推理和图片等内容不作为普通文本交互记录长期保存。上游实际 Token 与门户传输结果分开统计，未完整交付的请求仍可能已经消耗上游额度。
-
-部分非 Codex 渠道提供可选的 Codex 身份指令兼容开关，默认关闭，仅作用于经过网关且匹配规则的指令介绍，不修改用户消息或工具结果。
-
-### CPR 用量与查询缓存
-
-使用 [compose.relay.yaml](compose.relay.yaml) 接入 codex-proxy-rs（CPR）后，门户每分钟按上次成功同步的时间读取请求记录，向前重叠两分钟，按页核对请求 ID。仍在执行或等待网关写入的请求会按开始分钟回查。每 15 分钟另行补查迟到记录，重启后也会补查。分页中断时，未读完的时间段会重试。
-
-全局和个人日志分别从网关记录、CPR 直连记录中取最新一页，再按时间合并。用量按实际模型合并统计。新记录会更新相关 Key 和时间范围的缓存。管理页和概览共用最长 5 分钟的账号快照，主动刷新额度、切换后端和验证 Key 时仍直接读取上游。
-
-全局用量默认缓存 2 分钟。统计截止时间之后的 CPR 请求在缓存到期或点击「刷新统计」后纳入，统计区间内的补录或修正会使缓存立即失效。完整的 CPA 模型明细可直接用于核对同一时段、同一 Key 的失败记录。未匹配的请求在前 24 小时内按分钟复查，此后按小时复查，手动刷新会立即核对。
-
-### 可选 Antigravity ACP
-
-AGY 通道需要单独安装 Antigravity CLI、配置持久化目录和内部服务密钥，并完成 Google 授权。通过 `agy/` 前缀区分模型，沿用门户账号审批、Key 状态和模型启停设置。
-
-该通道支持 Responses 流式与非流式请求、客户端函数与自定义工具、图片回传、工具目录更新、长历史摘要及受限中断恢复。工具结果按原调用核对，未知操作不会被默认当作成功或自动重复。具体协议、限制和配置见 [AGY 接入说明](ops/agy/README.md)。
-
-### 资源保护与备份
-
-资源保护支持观察和保护模式。保护模式依据并发、CPU 和内存控制新请求准入，压力解除后自动恢复；正在执行的请求继续处理。可选 ESXi 采集器用于物理宿主机监测。详见 [资源文档](ops/resources/README.md)。
-
-备份使用独立恢复密钥加密并上传到 GitHub 私有仓库 Releases，可恢复门户数据，或按配置重建 CPA/CPAMP 并恢复配套数据。恢复密钥应独立保管；AGY 登录凭据可以纳入备份，会话与 CLI 程序不纳入。范围、宿主机初始化和恢复步骤见 [备份文档](ops/backup/README.md)。
-
-## 常用配置
-
-以下为程序配置；默认值与完整读取逻辑见 [config.go](internal/config/config.go)。`.env` 只用于替换 Compose 中显式引用的变量，其他配置需加入 Compose 的 `environment`。
-
-| 变量 | 用途 |
+| 设置 | 生效范围 |
 | --- | --- |
-| `PORTAL_LISTEN_ADDR` | 门户监听地址，默认 :18080 |
-| `PORTAL_DATABASE_PATH` | 门户 SQLite 路径，默认 /data/portal.db |
-| `PORTAL_EXTERNAL_URL` | 门户对外地址 |
-| `CPA_API_BASE_URL` | 客户端使用的模型 API 基础地址 |
-| `CPAMP_BASE_URL` | CPAMP 管理接口地址 |
-| `CPAMP_ADMIN_KEY_FILE` | CPAMP 管理员 Key 文件 |
-| `PORTAL_APP_SECRET_FILE` | 门户应用密钥文件 |
-| `PORTAL_GATEWAY_LISTEN_ADDR` | 可选模型网关监听地址，空值关闭 |
-| `CPA_UPSTREAM_URL` | 网关使用的 CPA 内部地址 |
-| `PORTAL_GATEWAY_CAPTURE_DIR` | 加密交互记录目录 |
-| `PORTAL_USAGE_CACHE_TTL` | 用量查询缓存时长，默认 2m |
-| `PORTAL_TIME_ZONE` | 页面时区，默认 Asia/Shanghai |
-| `PORTAL_REGISTRATION_OPEN` | 首次建库时的注册开关默认值 |
-| `PORTAL_TRUST_PROXY_HEADERS` | 是否信任受控反向代理的转发 IP 头 |
-| `PORTAL_HOST_METRICS_PATH` | 可选宿主机监测数据文件 |
-| `PORTAL_BACKUP_STATE_DIR` | 备份配置、凭据和任务状态目录 |
+| 接入后端 | 新进入网关的常规模型请求。已在处理的请求和 AGY 路由保持原样 |
+| 模型启停、别名与保留原名 | 决定哪些模型名能调用、别名指向哪个模型。「可用模型」只列真实模型，兼容别名仍可用于请求 |
+| 思考强度上限 | 限制请求可使用的最高档位。受支持的较低档位保持不变 |
+| 客户端模型同步 | 设置 Codex 可选模型及默认值。用户运行脚本后才会改动本机配置 |
+| 资源保护 | 对经过门户网关的新请求检查用户并发、全局并发和主机负载。CPR 内部的账号并发和排队另行生效 |
+
+直连上游的请求绕过门户网关。门户无法为这些请求执行网关限流，也无法补录从未经过网关的交互正文和传输分段。
+
+## 用量和日志怎么读
+
+- **模型**显示请求名和实际模型的对应关系。相同实际模型的用量合并汇总。
+- **成功、失败和已拦截**描述请求结果。上游已经开始返回 HTTP 200 的流，后续仍可能中断。已取消的 CPR 请求归入失败，保留具体原因。
+- **平均耗时**按请求总耗时除以样本数计算。分段缺失时显示 `—`，不计为零。详见[用量、日志和耗时](ops/relay.md#用量日志和耗时)。
+- **交互下载**取决于网关是否采集到可保存的文本、记录保留情况和访问权限。全局日志显示最近 100 条，统计总量可以更大。
+- **刷新配置**重新读取配置与目录。**刷新额度**主动查询上游剩余额度，不能重置上游的计费窗口。
+
+## 运维文档
+
+| 想完成的操作 | 入口 |
+| --- | --- |
+| 构建、创建管理员、配置地址、升级 | [Docker 部署与升级](ops/deployment.md) |
+| 切换 CPA / CPR、同步 Key、配置模型、排查统计 | [后端与网关](ops/relay.md) |
+| 给用户下发 Codex 配置、恢复本机文件 | [Codex 配置同步](internal/clientsync/README.md) |
+| 接入 Google 账号、处理工具回传和长会话 | [AGY 接入](ops/agy/README.md) · [DSH 配置](ops/agy/dsh.md) |
+| 设置并发、监控 CPU 和内存、采集磁盘占用 | [资源保护与监测](ops/resources/README.md) |
+| 定时备份、单独恢复 CPR、整机迁移 | [备份与恢复](ops/backup/README.md) |
+| 排查连接慢、上传超时、不同网络表现不一致 | [Windows 网络诊断](ops/portal-network-diagnostics.md) |
 
 ## 开发
+
+使用 Go 1.24 或更高版本。在仓库根目录运行所需的检查。前端测试使用 Node.js 内置测试运行器，无需安装 npm 依赖。运维脚本的测试使用 Python 3。
 
 ```bash
 go test ./...
 go vet ./...
 go build ./cmd/portal
 node --test internal/webui/tests/*.test.cjs
-python -B -m unittest discover -s ops -p 'test_optimize_cpamp_request_indexes.py'
+python3 -B -m unittest discover -s ops -p 'test_*.py'
 ```
 
-前端测试使用 Node.js 内置测试运行器，不需要安装 npm 依赖。Python 用于部分运维工具与测试，不是门户运行时依赖。
-
-| 目录 | 内容 |
+| 目录 | 主要职责 |
 | --- | --- |
-| `cmd/portal/` | 服务入口、管理员初始化和备份 CLI |
-| `internal/agy/` | ACP/MCP 桥接、工具调用、摘要和会话恢复 |
-| `internal/backup/` | 快照、加密、上传、调度与恢复 |
-| `internal/clientsync/` | Codex 配置同步脚本与下载生成 |
-| `internal/cpamp/` | CPAMP 接口客户端 |
-| `internal/gateway/` | 请求代理、交互记录与计时 |
-| `internal/httpserver/` | HTTP 路由、权限和视图数据 |
-| `internal/service/` | 账号、Key、额度和模型业务逻辑 |
-| `internal/store/` | SQLite 存储与迁移 |
-| `internal/webui/` | 页面模板、样式、脚本及前端测试 |
-| `ops/` | 配置示例、采集器、诊断和维护工具 |
+| [cmd/portal](cmd/portal) | 服务启动、管理员初始化、备份命令 |
+| [internal/httpserver](internal/httpserver) · [internal/webui](internal/webui) | 路由、权限、页面、样式和前端脚本 |
+| [internal/service](internal/service) · [internal/store](internal/store) | 业务规则、用量统计、SQLite 存储和迁移 |
+| [internal/gateway](internal/gateway) · [internal/agy](internal/agy) | 网关转发、计时、交互采集、ACP 桥接 |
+| [internal/cpamp](internal/cpamp) · [internal/relay](internal/relay) | CPAMP 和 CPR 接口客户端 |
+| [internal/clientsync](internal/clientsync) · [internal/backup](internal/backup) | 客户端配置生成、备份和恢复 |
 
-提交问题时，请提供相关组件版本、复现步骤和脱敏错误信息。贡献代码时附上变更说明及相关验证结果。
-
-## 文档
-
-- [Antigravity ACP 接入](ops/agy/README.md)
-- [DSH 客户端配置](ops/agy/dsh.md)
-- [Codex 配置同步](internal/clientsync/README.md)
-- [资源保护与监测](ops/resources/README.md)
-- [加密备份与恢复](ops/backup/README.md)
-- [网络诊断工具](ops/portal-network-diagnostics.md)
+反馈问题时请注明后端、是否经过门户网关、时间范围和脱敏后的错误信息。请勿提交真实 Key、密钥文件、用户会话、数据库或交互正文。
