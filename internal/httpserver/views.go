@@ -168,6 +168,9 @@ func (s *Server) usageViews(a cpamp.AnalyticsResponse, from, to time.Time) (webu
 }
 
 func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
+	if e.PortalNative && e.UpstreamOutcome == "cancelled" {
+		e.Failed = true
+	}
 	status, label := "success", "成功"
 	if e.Failed {
 		status, label = "failed", "失败"
@@ -184,10 +187,6 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 	if e.PortalNative {
 		view.TotalLatency = latency
 		view.LatencyDetail = "CPR 上游耗时，未关联门户交互"
-		view.StatusLabel += " · CPR"
-		if e.UpstreamOutcome == "cancelled" {
-			view.StatusLabel = "已取消 · CPR"
-		}
 		if e.PortalUsageKnown != nil && !*e.PortalUsageKnown {
 			view.InputTokens, view.OutputTokens, view.CacheTokens, view.ReasoningTokens, view.TotalTokens = "—", "—", "—", "—", "—"
 		}

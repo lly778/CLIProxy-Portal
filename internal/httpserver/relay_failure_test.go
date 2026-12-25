@@ -2,10 +2,31 @@ package httpserver
 
 import (
 	"testing"
+	"time"
 
 	"cliproxy-portal/internal/cpamp"
 	"cliproxy-portal/internal/service"
 )
+
+func TestNativeRelayUsesSharedRequestLabels(t *testing.T) {
+	s := &Server{}
+	s.Cfg.TimeZone = time.UTC
+	ok, bad := int64(200), int64(502)
+	for _, tc := range []struct {
+		event                 cpamp.EventRow
+		status, label, detail string
+	}{
+		{cpamp.EventRow{UpstreamOutcome: "succeeded"}, "success", "成功", ""},
+		{cpamp.EventRow{UpstreamOutcome: "failed", Failed: true, FailStatusCode: &bad}, "failed", "失败", "HTTP 502"},
+		{cpamp.EventRow{UpstreamOutcome: "cancelled", FailStatusCode: &ok, FailSummary: service.GatewayFailureMessage("cpr_cancelled")}, "failed", "失败", "HTTP 200 · CPR request canceled"},
+	} {
+		tc.event.PortalNative = true
+		got := s.requestView(tc.event)
+		if got.Status != tc.status || got.StatusLabel != tc.label || got.Error != tc.detail {
+			t.Errorf("%s: got %q %q %q", tc.event.UpstreamOutcome, got.Status, got.StatusLabel, got.Error)
+		}
+	}
+}
 
 func TestIncompleteRelayDisplaysActualHTTPStatus(t *testing.T) {
 	code := func(n int64) *int64 { return &n }
