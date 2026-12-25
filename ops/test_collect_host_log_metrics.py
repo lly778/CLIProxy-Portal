@@ -10,6 +10,18 @@ spec.loader.exec_module(collector)
 
 
 class StorageTests(unittest.TestCase):
+    def test_cpr_health_only_accepts_docker_health_states(self):
+        with tempfile.TemporaryDirectory() as temp:
+            results = [mock.Mock(stdout="healthy\n"), mock.Mock(stdout="unhealthy\n"), mock.Mock(stdout="unexpected output")]
+            with mock.patch.object(collector.subprocess, "run", side_effect=results) as run:
+                self.assertEqual(collector.cpr_health(temp), {"app": "healthy", "postgres": "unhealthy"})
+                self.assertEqual(run.call_count, 3)
+                for call in run.call_args_list:
+                    self.assertNotIn(".Config", " ".join(call.args[0]))
+            with mock.patch.object(collector.subprocess, "run", side_effect=OSError):
+                self.assertEqual(collector.cpr_health(temp), {})
+            self.assertEqual(collector.cpr_health(pathlib.Path(temp) / "missing"), {})
+
     def test_data_size_includes_native_index_wal_and_logs_without_following_links(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)

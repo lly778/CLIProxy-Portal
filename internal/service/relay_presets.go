@@ -38,6 +38,40 @@ func (k *Keys) PresetForBackend(s OAuthPresetSnapshot) bool {
 	return !k.Relay.Active()
 }
 
+// Compare the native mappings with the portal's saved visibility and cap
+// rules after a restore or an out-of-band update. Never overwrite either side.
+func (k *Keys) RelayMappingsMatch(ctx context.Context) (bool, error) {
+	if k.Relay == nil {
+		return true, nil
+	}
+	policy, err := k.Store.RelayPolicy(ctx)
+	if err != nil {
+		return false, err
+	}
+	settings, err := k.Relay.Settings(ctx)
+	if err != nil {
+		return false, err
+	}
+	expected := map[string]string{}
+	for id, rule := range policy {
+		for _, alias := range rule.Aliases {
+			if !strings.EqualFold(alias, id) {
+				expected[alias] = id
+			}
+		}
+	}
+	for alias, id := range settings.Mapping {
+		if strings.EqualFold(alias, id) {
+			continue
+		}
+		if !strings.EqualFold(expected[alias], id) {
+			return false, nil
+		}
+		delete(expected, alias)
+	}
+	return len(expected) == 0, nil
+}
+
 type relayModelView struct {
 	models  []OAuthModelSetting
 	aliases []cpamp.OAuthModelAlias

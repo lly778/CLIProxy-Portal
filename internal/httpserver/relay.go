@@ -25,13 +25,21 @@ func (s *Server) loadRelay(r *http.Request, v *webui.AdminUpstreamsView) {
 		return
 	}
 	for _, a := range accounts {
+		if a.Enabled {
+			p.EnabledCount++
+		} else {
+			p.DisabledCount++
+		}
 		label := a.Email
 		if label == "" {
 			label = a.Name
 		}
 		item := webui.RelayAccount{ID: a.ID, Label: label, Provider: a.Provider, Status: a.Status, Enabled: a.Enabled}
 		for _, q := range a.Quota.Windows {
-			if q.UsedPercent == nil {
+			if q.AccountWide != nil && !*q.AccountWide {
+				continue
+			}
+			if q.UsedPercent == nil && !q.LimitReached {
 				continue
 			}
 			name := q.WindowLabelDisplay
@@ -53,7 +61,11 @@ func (s *Server) loadRelay(r *http.Request, v *webui.AdminUpstreamsView) {
 				}
 			}
 			reset, err := time.Parse(time.RFC3339, q.ResetAt)
-			row := s.accountQuotaRow(name, a.PlanTypeDisplay, int(math.Round(100-*q.UsedPercent)), reset)
+			remaining := 0
+			if !q.LimitReached && q.UsedPercent != nil {
+				remaining = min(100, max(0, int(math.Round(100-*q.UsedPercent))))
+			}
+			row := s.accountQuotaRow(name, a.PlanTypeDisplay, remaining, reset)
 			if err != nil && q.ResetAtDisplay != "" {
 				row.ResetAt = q.ResetAtDisplay
 				if t, e := time.Parse("2006-01-02 15:04:05", q.ResetAtDisplay); e == nil {
@@ -64,7 +76,7 @@ func (s *Server) loadRelay(r *http.Request, v *webui.AdminUpstreamsView) {
 			item.Quotas = append(item.Quotas, row)
 		}
 		p.Accounts = append(p.Accounts, item)
-		if a.Available() {
+		if a.CanServe() {
 			p.Ready = true
 		}
 	}
@@ -86,6 +98,7 @@ func (s *Server) adminRelay(w http.ResponseWriter, r *http.Request) {
 	action := r.PostForm.Get("action")
 	var err error
 	message := "操作成功"
+	target := "gateway"
 	switch action {
 	case "cpa", "cpr":
 		err = s.Keys.SwitchRelay(ctx, action == "cpr")
@@ -102,6 +115,8 @@ func (s *Server) adminRelay(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "请指定账号", 400)
 			return
 		}
+		target = id
+		message = map[string]string{"refresh": "已刷新 1 个账号", "enable": "已启用 CPR 账号", "disable": "已停用 CPR 账号"}[action]
 		err = remote.AccountAction(ctx, id, action)
 	case "settings":
 		revision, e := strconv.ParseInt(r.PostForm.Get("revision"), 10, 64)
@@ -126,6 +141,6 @@ func (s *Server) adminRelay(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.Keys.InvalidateUpstreamReadCache()
 	}
-	s.audit(r, currentUser(r), "relay."+action, "gateway", message)
+	s.audit(r, currentUser(r), "relay."+action, target, message)
 	http.Redirect(w, r, "/admin/upstreams?"+field+"="+url.QueryEscape(message)+"#relay", http.StatusSeeOther)
 }

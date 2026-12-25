@@ -82,6 +82,26 @@ def cpr_sizes(root):
     return sizes
 
 
+def cpr_health(root):
+    """Only emit the status of the existing Docker probes, never inspect secrets."""
+    root = pathlib.Path(root)
+    if not root.is_dir() or root.is_symlink():
+        return {}
+    result = {}
+    for label, service in (("app", "codex-proxy-rs"), ("postgres", "postgres"), ("redis", "redis")):
+        try:
+            probe = subprocess.run(
+                ["docker", "inspect", "--format",
+                 "{{if .State.Health}}{{.State.Health.Status}}{{end}}", "codex-proxy-rs-" + service + "-1"],
+                capture_output=True, text=True, timeout=4, check=True)
+            status = probe.stdout.strip()
+            if status in ("healthy", "unhealthy", "starting"):
+                result[label] = status
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return result
+
+
 def collect(cpa_log_dir, agy_data_dir="/var/lib/cliproxy-agy", cpr_dir="/root/codex-proxy-rs/.runtime"):
     log_dir = pathlib.Path(cpa_log_dir)
     response_sizes = [regular_file_size(path) for path in glob.glob(str(log_dir / "v1-responses-*.log"))]
@@ -96,6 +116,7 @@ def collect(cpa_log_dir, agy_data_dir="/var/lib/cliproxy-agy", cpr_dir="/root/co
         "container_log_bytes": {label: docker_log_size(name) for label, name in CONTAINERS.items()},
         "agy_data_bytes": directory_size(agy_data_dir),
         "cpr_bytes": cpr_sizes(cpr_dir),
+        "cpr_health": cpr_health(cpr_dir),
     }
 
 

@@ -66,6 +66,7 @@
       </div>
     </aside>
     <main class="main" id="main">
+      {{if .Notice}}<div class="alert warning" role="status">{{.Notice}}</div>{{end}}
       {{template "content" .}}
     </main>
   </div>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -29,13 +30,31 @@ func (d *dockerPortal) recreatePortal(ctx context.Context) error {
 	if len(files) == 0 || len(files) > 5 {
 		return errors.New("门户 Compose 文件列表无效")
 	}
+	baseFiles := 0
 	for _, file := range files {
+		if d.cprCold != nil && file == cprOverlay {
+			continue
+		}
 		if (filepath.Clean(filepath.Dir(file)) != filepath.Clean(defaultPortalRoot) && file != defaultPortalRoot+"/ops/compose.restore-monitoring.json") || trustedDeploymentFile(h.path(file)) != nil {
 			return errors.New("门户 Compose 文件不属于批准的安装目录")
 		}
 		if file != defaultPortalRoot+"/ops/compose.restore-monitoring.json" {
 			args = append(args, "--file", file)
+			baseFiles++
 		}
+	}
+	if d.cprCold != nil && !d.rollingBack {
+		if baseFiles > 3 {
+			return errors.New("门户 Compose 文件数量超出重建范围")
+		}
+		if trustedDeploymentFile(h.path(cprOverlay)) != nil {
+			return errors.New("门户 CPR 配置不可用")
+		}
+		data, e := os.ReadFile(h.path(cprOverlay))
+		if e != nil || !cprApprovedTemplate(data, cprOverlayDigest) {
+			return errors.New("门户 CPR 部署模板不匹配")
+		}
+		args = append(args, "--file", cprOverlay)
 	}
 	file := defaultPortalRoot + "/ops/compose.restore-monitoring.json"
 	metrics := d.portalHostMetrics
@@ -76,6 +95,9 @@ func (d *dockerPortal) recreatePortal(ctx context.Context) error {
 	args = append(args, "up", "--detach", "--no-deps", "--force-recreate", "cliproxy-portal")
 	if _, err := d.output(ctx, args...); err != nil {
 		return errors.New("恢复后重新创建门户容器失败")
+	}
+	if d.cprCold != nil && !d.rollingBack {
+		return d.verifyCPR(ctx)
 	}
 	return nil
 }

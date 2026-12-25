@@ -99,9 +99,9 @@
     <form method="post" action="/admin/system/backup/restore" enctype="multipart/form-data" data-backup-form>
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <label for="backup-restore-password">验证管理员密码</label><input id="backup-restore-password" type="password" name="admin_password" autocomplete="current-password" required maxlength="1024">
-      <label for="backup-restore-mode">恢复方式</label><select id="backup-restore-mode" name="restore_mode" required><option value="replace-portal-database">恢复：门户数据库及备份设置</option>{{if .CPRConfigured}}<option value="restore-cpr">仅恢复 CPR 数据、配置及凭据</option>{{end}}<option value="rebuild-and-restore">重建并恢复：CPA、CPAMP{{if .CPRConfigured}}、CPR{{end}} 及完整数据</option></select>
+      <label for="backup-restore-mode">恢复方式</label><select id="backup-restore-mode" name="restore_mode" required><option value="replace-portal-database">恢复：门户数据库及备份设置</option>{{if .CPRConfigured}}<option value="restore-cpr">仅恢复 CPR 数据、配置及凭据</option>{{end}}<option value="rebuild-and-restore">重建并恢复：CPA、CPAMP 及备份中的 CPR</option></select>
       <p class="muted small">“恢复”仅还原门户数据库及备份设置。“重建并恢复”还会下载指定版本镜像，重建 CPA、CPAMP 并恢复完整数据及管理密钥，自动安装备份定时任务、资源统计和采集服务，还原加密包中的 GitHub、隧道及宿主机监测凭据。</p>
-      {{if .CPRConfigured}}<p class="muted small">完整恢复会一并还原备份中的 CPR，旧备份不影响 CPR。仅恢复 CPR 会覆盖账号、Key、模型配置和 Redis 数据，门户及 CPA 数据保持不变。恢复需要与备份匹配的 CPR 部署。</p>{{end}}
+      <p class="muted small">完整恢复会一并还原备份中的 CPR。标准新机可按已批准的模板重建 CPR，已有部署需与备份匹配。没有 CPR 数据的旧备份不影响 CPR。{{if .CPRConfigured}}仅恢复 CPR 会覆盖账号、Key、模型配置和 Redis 数据，门户及 CPA 数据保持不变。恢复后请在系统健康中核对模型映射和 Key。{{end}}</p>
       <label class="backup-confirm"><input type="checkbox" name="confirm" value="replace-current-data" required>我确认执行所选恢复方式，并了解覆盖范围内备份之后的相关修改将丢失</label>
       {{if not .Backup.KeyReady}}<label for="backup-recovery-key">备份恢复密钥</label><input id="backup-recovery-key" type="password" name="recovery_key" autocomplete="off" minlength="64" maxlength="64" required>{{end}}
       <label for="backup-restore-file">加密备份文件</label><input id="backup-restore-file" type="file" name="backup_file" accept=".cbackup" required>
@@ -122,6 +122,7 @@
     </article>
     {{else}}<div class="empty-state"><p>暂无健康检查结果。</p></div>{{end}}
   </div>
+  {{if .CPRUsage}}<div class="card section-gap" role="status"><div class="health-card-head"><h3>CPR 用量对账</h3>{{if .CPRWarning}}<span class="badge warning">需关注</span>{{end}}</div><p class="muted small">{{.CPRUsage}}</p></div>{{end}}
 </section>
 {{if .Messages}}<section class="section"><h2>需要关注</h2>{{range .Messages}}<div class="alert {{.Kind}}"><strong>{{.Title}}</strong><p>{{.Message}}</p></div>{{end}}</section>{{end}}
 <section class="section section-gap" id="audit"><div class="section-head system-section-head"><div><h2>系统日志</h2><p class="muted small">最近 100 条管理员操作及系统事件。</p></div><div class="button-row">{{if not .AuditError}}<span class="badge neutral">显示 {{.Shown}} / 共 {{.Total}} 条</span>{{end}}<a class="button secondary" href="/admin/system?refresh=1#audit">刷新日志</a></div></div>{{if .AuditError}}<div class="alert danger" role="alert">{{.AuditError}}</div>{{end}}<div class="table-card audit-table"><table><thead><tr><th>时间</th><th>触发方</th><th>事件</th><th>关联对象</th><th class="audit-detail-cell">详情</th></tr></thead><tbody>{{range .Entries}}<tr><td>{{.At}}</td><td class="audit-actor-cell"><span>{{.ActorName}}</span>{{if .ActorPhone}}<small class="muted mono">{{.ActorPhone}}</small>{{end}}</td><td class="audit-action-cell"><span class="audit-action-text">{{.Action}}</span></td><td class="audit-target-cell"><div class="audit-target-text">{{.Target}}</div></td><td class="audit-detail-cell"><div class="audit-detail-text">{{.Details}}</div><div class="muted tiny">{{.RequestID}}</div></td></tr>{{else}}<tr><td colspan="5"><div class="empty-state compact"><p>暂无系统日志。</p></div></td></tr>{{end}}</tbody></table></div></section>

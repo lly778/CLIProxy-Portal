@@ -45,7 +45,7 @@ func (k *Keys) userRequests(ctx context.Context, userID string, from time.Time, 
 			Filters: cpamp.AnalyticsFilters{APIKeyHashes: hashes},
 			Include: cpamp.AnalyticsInclude{EventsPage: &cpamp.EventsPage{Limit: limit}},
 		}
-		value, err := k.queryUsageAnalytics(fetchCtx, req, refresh)
+		value, err := k.displayUsage(fetchCtx, req, refresh)
 		if err != nil {
 			return cpamp.AnalyticsResponse{}, err
 		}

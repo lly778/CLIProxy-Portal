@@ -76,16 +76,16 @@ func (g *Gateway) serveProtectedHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Write([]byte("ok"))
 			return
 		}
-		if !relayPath(r.URL.Path) {
+		if !relayPath(r.Method, r.URL.Path) {
 			http.NotFound(w, r)
 			return
 		}
 	}
 	start, source, connection := requestStart(r)
-	isModelList := r.Method == http.MethodGet && r.URL.Path == "/v1/models"
+	isModelList := r.Method == http.MethodGet && (r.URL.Path == "/v1/models" || viaRelay && r.URL.Path == "/v1beta/models")
 	var capture *requestCapture
 	var measurement *requestMeasurement
-	if isDialoguePath(r.Method, r.URL.Path) {
+	if isDialoguePath(r.Method, r.URL.Path) || viaRelay && relayMetered(r.Method, r.URL.Path) {
 		measurement = g.startMeasurement(r, start, source)
 		if watch := idleWatch(r); watch != nil {
 			watch.attachMeasurement(measurement)
@@ -214,6 +214,11 @@ func (g *Gateway) serveProtectedHTTP(w http.ResponseWriter, r *http.Request) {
 				out.Out.Header.Del("Cookie")
 				out.Out.Header.Del("X-Api-Key")
 				out.Out.Header.Del("X-Goog-Api-Key")
+				if strings.HasPrefix(r.URL.Path, "/v1beta/") {
+					query := out.Out.URL.Query()
+					query.Del("key")
+					out.Out.URL.RawQuery = query.Encode()
+				}
 				out.Out.Header.Set("Authorization", "Bearer "+apiKey(out.In))
 				if meter != nil {
 					out.Out.Header.Set("Accept-Encoding", "identity")
@@ -252,7 +257,11 @@ func (g *Gateway) serveProtectedHTTP(w http.ResponseWriter, r *http.Request) {
 				if !viaRelay {
 					capture.cpaRequestID = cpaRequestID(resp.Header.Get("X-CPA-TRACE-ID"))
 				}
-				resp.Body = &teeReadCloser{Reader: io.TeeReader(resp.Body, capture.response), Closer: resp.Body}
+				if !viaRelay || !relayMediaPath(r.URL.Path) {
+					resp.Body = &teeReadCloser{Reader: io.TeeReader(resp.Body, capture.response), Closer: resp.Body}
+				} else {
+					capture.responseContentEncoding = ""
+				}
 			}
 			if measurement != nil && resp.Header.Get("Content-Encoding") == "" && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
 				measurement.modelResponseStarted(false)
@@ -351,6 +360,9 @@ func apiKey(r *http.Request) string {
 			return key
 		}
 	}
+	if strings.HasPrefix(r.URL.Path, "/v1beta/") {
+		return strings.TrimSpace(r.URL.Query().Get("key"))
+	}
 	return ""
 }
 
@@ -429,7 +441,16 @@ func (g *Gateway) finishCapture(capture *requestCapture) {
 	if json.Unmarshal(requestRaw, &payload) == nil {
 		capture.row.RequestedModel = payload.Model
 	}
-	requestMessages, requestTextTruncated := limitRecordEvents(requestRecordEvents(requestRaw), CaptureLimit)
+	var requestEvents []RecordEvent
+	if relayMediaPath(capture.row.Path) && strings.HasPrefix(capture.cpaRequestID, "cpr:") {
+		capture.row.RequestedModel, requestEvents = relayMediaEvents(requestRaw, capture.row.RequestContentType)
+	} else {
+		if model, _, ok := relayGeminiAction(capture.row.Path); ok {
+			capture.row.RequestedModel = model
+		}
+		requestEvents = requestRecordEvents(requestRaw)
+	}
+	requestMessages, requestTextTruncated := limitRecordEvents(requestEvents, CaptureLimit)
 	responseMessages, responseTextTruncated := limitRecordEvents(responseRecordEvents(responseRaw, capture.responseContentType), CaptureLimit)
 	// Raw wire data is a temporary encrypted parsing input, never a log entry.
 	for _, kind := range []string{"rawrequest", "rawresponse"} {

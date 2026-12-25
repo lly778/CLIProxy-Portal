@@ -15,6 +15,7 @@ import (
 type dockerPortal struct {
 	rollingBack       bool
 	cpr               bool
+	cprCold           *cprBootstrap
 	policy            PortalRestorePolicy
 	rebuild           bool
 	images            map[string]string
@@ -59,7 +60,11 @@ func (d *dockerPortal) inspectContainer(ctx context.Context, container string) (
 }
 
 func (d *dockerPortal) Verify(ctx context.Context, p PortalRestorePolicy) error {
-	if d.cpr {
+	if d.cprCold != nil {
+		if _, err := d.coldContainers(ctx); err != nil {
+			return err
+		}
+	} else if d.cpr {
 		if err := d.verifyCPR(ctx); err != nil {
 			return err
 		}
@@ -111,7 +116,13 @@ func (d *dockerPortal) Verify(ctx context.Context, p PortalRestorePolicy) error 
 
 func (d *dockerPortal) Stop(ctx context.Context) error {
 	names := []string{d.policy.Container}
-	if d.cpr {
+	if d.cprCold != nil {
+		owned, err := d.coldContainers(ctx)
+		if err != nil {
+			return err
+		}
+		names = append(names, owned...)
+	} else if d.cpr {
 		names = append(names, cprApp, cprCache, cprDB)
 	}
 	if d.rebuild {
@@ -141,7 +152,11 @@ func (d *dockerPortal) Start(ctx context.Context) error {
 	if d.cpr {
 		// Keep the portal closed until restored credentials pass. During a
 		// rollback still bring other services back if CPR remains unavailable.
-		cprErr = d.startCPR(ctx)
+		if d.cprCold != nil {
+			cprErr = d.startColdCPR(ctx)
+		} else {
+			cprErr = d.startCPR(ctx)
+		}
 		if cprErr != nil && !d.rollingBack {
 			return cprErr
 		}

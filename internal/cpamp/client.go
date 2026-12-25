@@ -390,6 +390,7 @@ type EventsPage struct {
 // AnalyticsResponse is the stable subset consumed by the portal. CPAMP's
 // response can contain additional aggregates that are intentionally ignored.
 type AnalyticsResponse struct {
+	PortalOnly      bool                      `json:"-"`
 	AGYSource       *AnalyticsResponse        `json:"-"`
 	AGYUsageNote    string                    `json:"-"`
 	RequestLogData  *domain.RequestLogData    `json:"-"`
@@ -529,6 +530,7 @@ type RecentFailure struct {
 
 // EventsResponse contains sanitized request metadata returned by CPAMP.
 type EventsResponse struct {
+	PortalNote   string     `json:"-"`
 	Items        []EventRow `json:"items"`
 	NextBeforeMS int64      `json:"next_before_ms"`
 	NextBeforeID int64      `json:"next_before_id"`
@@ -538,6 +540,9 @@ type EventsResponse struct {
 
 // EventRow contains no prompt, completion, or raw provider error body.
 type EventRow struct {
+	PortalNative       bool   `json:"-"`
+	UpstreamOutcome    string `json:"-"`
+	UpstreamHTTPStatus int    `json:"-"`
 	// PortalTimingID is local-only metadata for a gateway failure that never
 	// produced an upstream trace. It is never accepted from CPAMP JSON.
 	PortalTimingID         string `json:"-"`

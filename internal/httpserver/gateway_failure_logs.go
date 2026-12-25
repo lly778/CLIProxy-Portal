@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"cliproxy-portal/internal/cpamp"
+	"cliproxy-portal/internal/service"
 	"cliproxy-portal/internal/store"
 )
 
@@ -35,21 +36,11 @@ func (s *Server) supplementGatewayFailures(ctx context.Context, page cpamp.Event
 			count--
 			continue
 		}
-		reason := "Upstream request failed"
-		switch row.FailureReason {
-		case "upload_interrupted", "upload_interrupted_legacy":
-			reason = "Request upload incomplete"
-		case "preparation_failed":
-			reason = "Request preparation failed"
-		case "idle_timeout":
-			reason = "Gateway idle timeout: no I/O progress for 60 seconds"
-		case "connection_interrupted":
-			reason = "Connection interrupted or response incomplete"
-		}
+		reason := service.GatewayFailureMessage(row.FailureReason)
 		e := cpamp.EventRow{PortalTimingID: row.ID, RequestID: row.CPARequestID, TimestampMS: row.StartedAt.UnixMilli(), APIKeyHash: row.APIKeyHash, UserAgent: row.UserAgent, Model: "—", Failed: true, FailSummary: reason}
 		// An interrupted stream can have a successful response header and still
 		// fail as a request when the body is incomplete.
-		if row.StatusCode >= 400 || (row.FailureReason == "connection_interrupted" && row.StatusCode >= 200) {
+		if row.StatusCode >= 100 && row.StatusCode <= 599 {
 			code := int64(row.StatusCode)
 			e.FailStatusCode = &code
 		}
@@ -73,7 +64,7 @@ func (s *Server) supplementGatewayFailures(ctx context.Context, page cpamp.Event
 		// reuse and while the user opens a download after loading the page.
 		refs := make([]store.GatewayLogRef, 0, len(items))
 		for _, e := range items {
-			if !e.Failed && e.PortalResourceID == 0 && e.APIKeyHash != "" && (e.PortalTimingID != "" || e.RequestID != "") {
+			if !e.Failed && !e.PortalNative && e.PortalResourceID == 0 && e.APIKeyHash != "" && (e.PortalTimingID != "" || e.RequestID != "") {
 				refs = append(refs, store.GatewayLogRef{LocalID: e.PortalTimingID, RequestID: strings.ToLower(e.RequestID), KeyHash: strings.ToLower(e.APIKeyHash)})
 			}
 		}

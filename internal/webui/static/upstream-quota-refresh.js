@@ -6,11 +6,13 @@
   if (!form) return;
   function pageAddress() {
     var url = new URL(window.location.href);
-    ["msg", "quota_msg", "resource_msg"].forEach(function (key) { url.searchParams.delete(key); });
+    ["msg", "quota_msg", "resource_msg", "relay_msg", "relay_error"].forEach(function (key) { url.searchParams.delete(key); });
     url.hash = "";
     return url.href;
   }
   var pageURL = pageAddress();
+  var notice = document.querySelector("[data-relay-notice]");
+  if (notice) window.setTimeout(function () { notice.hidden = true; }, 4000);
   var timer;
   var messageTimer;
   var polling = false;

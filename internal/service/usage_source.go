@@ -244,6 +244,35 @@ func usageSourceKeySubset(value cpamp.AnalyticsResponse, req cpamp.AnalyticsRequ
 	return value
 }
 
+const LocalUsageNotice = "CPAMP 暂时不可用，当前仅显示门户已记录的 CPR 和 AGY 数据。"
+
+// Only page-level queries may degrade to the local store. Reconciliation,
+// pagination and the shared CPAMP cache must never publish a partial snapshot.
+func (k *Keys) displayUsage(ctx context.Context, req cpamp.AnalyticsRequest, refresh bool) (cpamp.AnalyticsResponse, error) {
+	value, err := k.queryUsageAnalytics(ctx, req, refresh)
+	if err == nil && (k.Relay == nil || req.Include.Summary || req.Include.EventsPage == nil || value.Events != nil) {
+		return value, nil
+	}
+	if err == nil {
+		err = errors.New("cpamp usage data missing")
+	}
+	if k.Relay == nil || k.Store == nil || ctx.Err() != nil {
+		return cpamp.AnalyticsResponse{}, err
+	}
+	local, localErr := k.readAGYUsage(ctx, req)
+	if localErr != nil || local == nil {
+		return cpamp.AnalyticsResponse{}, err
+	}
+	local.PortalOnly = true
+	local.WindowFromMS, local.WindowToMS = req.FromMS, req.ToMS
+	local.AGYUsageNote = LocalUsageNotice + local.AGYUsageNote
+	if local.Events != nil {
+		local.Events.PortalNote = LocalUsageNotice
+	}
+	sort.Slice(local.Timeline, func(i, j int) bool { return local.Timeline[i].BucketMS < local.Timeline[j].BucketMS })
+	return *local, nil
+}
+
 func (k *Keys) fetchUsageSource(ctx context.Context, req cpamp.AnalyticsRequest) (value cpamp.AnalyticsResponse, err error) {
 	defer func() {
 		if recover() != nil {

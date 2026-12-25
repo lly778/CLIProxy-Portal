@@ -172,15 +172,7 @@ func (s *Store) migrate(ctx context.Context, registrationOpen bool) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_gateway_capture_messages_id ON gateway_capture_messages(message_id)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_key ON api_keys(user_id) WHERE status = 'active'`,
-		`CREATE TABLE IF NOT EXISTS model_test_results (
-			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			model TEXT NOT NULL,
-			status TEXT NOT NULL CHECK(status IN ('success','warning','danger')),
-			message TEXT NOT NULL DEFAULT '',
-			latency_ms INTEGER NOT NULL DEFAULT 0,
-			tested_at_ms INTEGER NOT NULL,
-			PRIMARY KEY(user_id, model)
-		)`,
+		modelTestSchema,
 		`CREATE TABLE IF NOT EXISTS sessions (
 			token_hash TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -248,6 +240,9 @@ func (s *Store) migrate(ctx context.Context, registrationOpen bool) error {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migrate database: %w", err)
 		}
+	}
+	if err := s.migrateModelTests(ctx); err != nil {
+		return fmt.Errorf("migrate model results: %w", err)
 	}
 	if err := s.migrateOAuthPresetChannels(ctx); err != nil {
 		return fmt.Errorf("migrate OAuth preset channels: %w", err)
@@ -606,23 +601,61 @@ func (s *Store) SetKeyStatus(ctx context.Context, hash, status string) error {
 	return err
 }
 func (s *Store) SetKeyLastSeen(ctx context.Context, hash string, t time.Time) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE api_keys SET last_seen_at_ms=? WHERE key_hash=?`, timeMS(t), hash)
+	_, err := s.db.ExecContext(ctx, `UPDATE api_keys SET last_seen_at_ms=MAX(COALESCE(last_seen_at_ms,0),?) WHERE key_hash=?`, timeMS(t), hash)
 	return err
 }
 
+const modelTestSchema = `CREATE TABLE IF NOT EXISTS model_test_results (
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			backend TEXT NOT NULL DEFAULT 'CPA',
+			model TEXT NOT NULL,
+			status TEXT NOT NULL CHECK(status IN ('success','warning','danger')),
+			message TEXT NOT NULL DEFAULT '',
+			latency_ms INTEGER NOT NULL DEFAULT 0,
+			tested_at_ms INTEGER NOT NULL,
+			PRIMARY KEY(user_id, backend, model)
+		)`
+
+func (s *Store) migrateModelTests(ctx context.Context) error {
+	var present bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('model_test_results') WHERE name='backend')`).Scan(&present); err != nil || present {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		"ALTER TABLE model_test_results RENAME TO legacy_model_tests",
+		modelTestSchema,
+		`INSERT INTO model_test_results(user_id,backend,model,status,message,latency_ms,tested_at_ms)
+		 SELECT user_id,CASE WHEN model LIKE 'agy/%' THEN 'AGY' ELSE 'CPA' END,model,status,message,latency_ms,tested_at_ms FROM legacy_model_tests`,
+		"DROP TABLE legacy_model_tests",
+	} {
+		if _, err = tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) UpsertModelTestResult(ctx context.Context, result domain.ModelTestResult) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO model_test_results(user_id,model,status,message,latency_ms,tested_at_ms)
-		VALUES(?,?,?,?,?,?)
-		ON CONFLICT(user_id,model) DO UPDATE SET
+	if result.Backend == "" {
+		result.Backend = "CPA"
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO model_test_results(user_id,backend,model,status,message,latency_ms,tested_at_ms)
+		VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(user_id,backend,model) DO UPDATE SET
 		status=excluded.status,
 		message=excluded.message,
 		latency_ms=excluded.latency_ms,
-		tested_at_ms=excluded.tested_at_ms`, result.UserID, result.Model, result.Status, result.Message, result.LatencyMS, timeMS(result.TestedAt))
+		tested_at_ms=excluded.tested_at_ms`, result.UserID, result.Backend, result.Model, result.Status, result.Message, result.LatencyMS, timeMS(result.TestedAt))
 	return err
 }
 
 func (s *Store) ListModelTestResults(ctx context.Context, userID string) ([]domain.ModelTestResult, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT user_id,model,status,message,latency_ms,tested_at_ms
+	rows, err := s.db.QueryContext(ctx, `SELECT user_id,backend,model,status,message,latency_ms,tested_at_ms
 		FROM model_test_results WHERE user_id=? ORDER BY model COLLATE NOCASE`, userID)
 	if err != nil {
 		return nil, err
@@ -632,7 +665,7 @@ func (s *Store) ListModelTestResults(ctx context.Context, userID string) ([]doma
 	for rows.Next() {
 		var result domain.ModelTestResult
 		var testedAt int64
-		if err := rows.Scan(&result.UserID, &result.Model, &result.Status, &result.Message, &result.LatencyMS, &testedAt); err != nil {
+		if err := rows.Scan(&result.UserID, &result.Backend, &result.Model, &result.Status, &result.Message, &result.LatencyMS, &testedAt); err != nil {
 			return nil, err
 		}
 		result.TestedAt = fromMS(testedAt)

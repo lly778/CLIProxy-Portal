@@ -19,6 +19,11 @@ func TestRelayPanel(t *testing.T) {
 		if !strings.Contains(b.String(), "上游账号 1 个") || strings.Contains(b.String(), "客户端 Key") || strings.Contains(b.String(), "补齐 CPR") || strings.Contains(b.String(), "领取和撤销 Key") || strings.Contains(b.String(), "CPR 提供商请求配置") {
 			t.Fatalf("unexpected relay footer, active=%v", on)
 		}
+		for _, attr := range []string{"data-upstream-config-refresh", "data-upstream-quota-refresh ", "data-upstream-quota-region=\"cpr\"", "已启用", "已停用"} {
+			if !strings.Contains(b.String(), attr) {
+				t.Errorf("missing %q for active=%v", attr, on)
+			}
+		}
 		if !strings.Contains(b.String(), "配置模型与预设") || strings.Contains(b.String(), "保存模型映射") {
 			t.Fatal("missing original editor")
 		}

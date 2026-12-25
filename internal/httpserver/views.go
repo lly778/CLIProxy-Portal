@@ -175,6 +175,18 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 	view.Client = requestClient(e.UserAgent)
 	view.TotalLatency = "—"
 	view.LatencyDetail = "模型调用耗时：" + latency + "\n此请求未记录服务器耗时"
+	if e.PortalNative {
+		view.TotalLatency = latency
+		view.LatencyDetail = "CPR 上游耗时，未关联门户交互"
+		view.StatusLabel += " · CPR"
+		if e.UpstreamOutcome == "cancelled" {
+			view.StatusLabel = "已取消 · CPR"
+		}
+		if e.PortalUsageKnown != nil && !*e.PortalUsageKnown {
+			view.InputTokens, view.OutputTokens, view.CacheTokens, view.ReasoningTokens, view.TotalTokens = "—", "—", "—", "—", "—"
+		}
+		return view
+	}
 	if e.PortalResourceID != 0 {
 		view.Status, view.StatusLabel = "rejected", "已拦截"
 		view.Model, view.InputTokens, view.OutputTokens, view.CacheTokens = "—", "—", "—", "—"
@@ -196,6 +208,7 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 				view.Client = requestClient(timing.UserAgent)
 			}
 			view.TotalLatency, view.LatencyDetail = requestTimingDisplay(timing, e)
+			applyTimingStatus(&view, e, timing.StatusCode)
 			if e.PortalUsageKnown == nil {
 				view.InputTokens, view.OutputTokens, view.CacheTokens = "—", "—", "—"
 				view.ReasoningTokens, view.TotalTokens, view.ReasoningEffort = "—", "—", "—"
@@ -217,6 +230,7 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 					view.Client = requestClient(timing.UserAgent)
 				}
 				view.TotalLatency, view.LatencyDetail = requestTimingDisplay(timing, e)
+				applyTimingStatus(&view, e, timing.StatusCode)
 				if timing.FailureReason == "idle_timeout" {
 					view.Status, view.StatusLabel = "failed", "失败"
 					e.Failed = true
@@ -231,10 +245,24 @@ func (s *Server) requestView(e cpamp.EventRow) webui.RequestView {
 			}
 		}
 	}
+	if e.Failed && e.UpstreamOutcome == "succeeded" {
+		view.ErrorFull += " · CPR completed the request but the portal could not deliver the full response"
+		view.Error = requestLogMessage(view.ErrorFull)
+	}
 	if s.Store != nil && s.CaptureVault != nil && e.RequestID != "" && e.APIKeyHash != "" {
 		s.linkRequestCapture(&view, e, timingID)
 	}
 	return view
+}
+
+func applyTimingStatus(view *webui.RequestView, e cpamp.EventRow, status int) {
+	if !e.Failed || status < 100 || status > 599 || e.FailStatusCode != nil && *e.FailStatusCode >= 100 && *e.FailStatusCode <= 599 {
+		return
+	}
+	code := int64(status)
+	e.FailStatusCode = &code
+	view.ErrorFull = requestFailureText(e)
+	view.Error = view.ErrorFull
 }
 
 func (s *Server) linkRequestCapture(view *webui.RequestView, e cpamp.EventRow, timingID string) {
@@ -268,6 +296,7 @@ func (s *Server) linkRequestCapture(view *webui.RequestView, e cpamp.EventRow, t
 			return
 		}
 	}
+	applyTimingStatus(view, e, capture.StatusCode)
 	view.CaptureID = capture.ID
 }
 
@@ -314,14 +343,23 @@ func requestFailureText(e cpamp.EventRow) string {
 		return ""
 	}
 	parts := make([]string, 0, 3)
-	if e.FailStatusCode != nil && *e.FailStatusCode >= 100 {
+	if e.FailStatusCode != nil && *e.FailStatusCode >= 100 && *e.FailStatusCode <= 599 {
 		parts = append(parts, fmt.Sprintf("HTTP %d", *e.FailStatusCode))
+	}
+	if e.UpstreamHTTPStatus >= 100 && e.UpstreamHTTPStatus <= 599 && (len(parts) == 0 || e.UpstreamHTTPStatus >= 400 && int64(e.UpstreamHTTPStatus) != *e.FailStatusCode) {
+		parts = append(parts, fmt.Sprintf("Upstream HTTP %d", e.UpstreamHTTPStatus))
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "HTTP status not recorded")
 	}
 	if diagnostic := agyOriginalDiagnostic(e); diagnostic != "" {
 		return strings.Join(append(parts, diagnostic), " · ")
 	}
 	summary := strings.TrimSpace(e.FailSummary)
 	if summary == "" {
+		if e.FailStatusCode != nil && *e.FailStatusCode >= 200 && *e.FailStatusCode < 300 && e.UpstreamHTTPStatus < 400 {
+			parts = append(parts, service.GatewayFailureMessage("connection_interrupted"))
+		}
 		return strings.Join(parts, " · ")
 	}
 

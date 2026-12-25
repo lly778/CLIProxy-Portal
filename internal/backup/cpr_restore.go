@@ -53,7 +53,7 @@ redis-cli shutdown nosave
 
 var cprImageID = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
-func stageCPRVolume(ctx context.Context, archive, src, dst string) error {
+func stageCPRVolume(ctx context.Context, archive, src, dst string, cold *cprBootstrap) error {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	if err := os.Mkdir(dst, 0700); err != nil {
@@ -71,14 +71,18 @@ func stageCPRVolume(ctx context.Context, archive, src, dst string) error {
 			return err
 		}
 	} else if archive == cprDump {
-		info, err := (&dockerPortal{}).inspectContainer(ctx, cprDB)
-		if err != nil {
-			return err
-		}
 		var password string
-		for _, env := range info.Env {
-			if v, ok := strings.CutPrefix(env, "POSTGRES_PASSWORD="); ok {
-				password = v
+		if cold != nil {
+			password = cold.password
+		} else {
+			info, err := (&dockerPortal{}).inspectContainer(ctx, cprDB)
+			if err != nil {
+				return err
+			}
+			for _, env := range info.Env {
+				if v, ok := strings.CutPrefix(env, "POSTGRES_PASSWORD="); ok {
+					password = v
+				}
 			}
 		}
 		if password == "" || strings.ContainsAny(password, "\r\n") {
@@ -96,7 +100,11 @@ func stageCPRVolume(ctx context.Context, archive, src, dst string) error {
 	if err := os.Chown(dst, 999, group); err != nil {
 		return err
 	}
-	output, err := dockerOutput(ctx, "inspect", "--format", "{{.Image}}", container)
+	args := []string{"inspect", "--format", "{{.Image}}", container}
+	if cold != nil {
+		args = []string{"image", "inspect", "--format", "{{.Id}}", cprBootstrapImages[container]}
+	}
+	output, err := dockerOutput(ctx, args...)
 	image := strings.TrimSpace(string(output))
 	if err != nil || !cprImageID.MatchString(image) {
 		return errors.New("无法确认本机 CPR 数据库镜像")
@@ -121,11 +129,11 @@ func stageCPRVolume(ctx context.Context, archive, src, dst string) error {
 	return syncDirectory(dst)
 }
 
-func stageCPRTarget(ctx context.Context, target restoreTarget, src, dst string) error {
+func stageCPRTarget(ctx context.Context, target restoreTarget, src, dst string, cold *cprBootstrap) error {
 	var err error
 	switch target.Archive {
 	case cprDump, cprRDB:
-		err = stageCPRVolume(ctx, target.Archive, src, dst)
+		err = stageCPRVolume(ctx, target.Archive, src, dst, cold)
 	case cprData:
 		err = copyAuths(ctx, src, dst)
 		if err == nil {
@@ -144,14 +152,21 @@ func verifyCPRVolumes(ctx context.Context, dir string) error {
 	if err := verifyCPRConfig(dir); err != nil {
 		return err
 	}
+	return verifyCPRStaging(ctx, dir, nil)
+}
+func verifyCPRStaging(ctx context.Context, dir string, cold *cprBootstrap) error {
 	tmp, err := os.MkdirTemp(cprRuntime, ".verify-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	for _, target := range cprTargets() {
+	targets := cprTargets()
+	if cold != nil {
+		targets = append(targets, cprDeploymentTargets()...)
+	}
+	for _, target := range targets {
 		target.Exists = true
-		if err = stageCPRTarget(ctx, target, filepath.Join(dir, filepath.FromSlash(target.Archive)), filepath.Join(tmp, filepath.Base(target.Archive))); err != nil {
+		if err = stageCPRTarget(ctx, target, filepath.Join(dir, filepath.FromSlash(target.Archive)), filepath.Join(tmp, filepath.Base(target.Archive)), cold); err != nil {
 			return err
 		}
 	}
@@ -160,7 +175,7 @@ func verifyCPRVolumes(ctx context.Context, dir string) error {
 
 // CheckCPR verifies the live snapshot pipeline without publishing, stopping
 // production services, or writing to a live data directory.
-func CheckCPR(ctx context.Context, file string) error {
+func CheckCPR(ctx context.Context, file string, bootstrap bool) error {
 	p, err := loadRestorePolicyForMode(file, CPRRestoreMode)
 	if err != nil {
 		return err
@@ -172,6 +187,17 @@ func CheckCPR(ctx context.Context, file string) error {
 	defer os.RemoveAll(tmp)
 	if _, err = cprSnapshot(ctx, p, tmp); err != nil {
 		return err
+	}
+	if bootstrap {
+		cold, err := readCPRBootstrap(tmp)
+		if err != nil {
+			return err
+		}
+		cold.batch = "check-cpr"
+		if err = cold.compose(ctx, false); err != nil {
+			return err
+		}
+		return verifyCPRStaging(ctx, tmp, cold)
 	}
 	return verifyCPRVolumes(ctx, tmp)
 }

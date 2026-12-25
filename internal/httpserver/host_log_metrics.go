@@ -14,6 +14,7 @@ import (
 const hostLogMetricsMaxAge = 5 * time.Minute
 
 type hostLogMetrics struct {
+	CPRHealth        map[string]string `json:"cpr_health"`
 	CPRBytes         map[string]*int64 `json:"cpr_bytes"`
 	GeneratedAt      time.Time         `json:"generated_at"`
 	CPAMainLogBytes  *int64            `json:"cpa_main_log_bytes"`
@@ -150,6 +151,16 @@ func (s *Server) appendCPRStorage(views []webui.HealthCheckView, metrics hostLog
 			if i == 2 {
 				data := *metrics.CPRBytes["data"]
 				v.Message = fmt.Sprintf("运行文件 %s · 应用及容器日志 %s", fileSizeLabel(data), fileSizeLabel(size-data))
+			}
+			switch metrics.CPRHealth[[]string{"postgres", "redis", "app"}[i]] {
+			case "healthy":
+				v.Message += " · 容器健康检查通过"
+			case "unhealthy":
+				v.Status, v.StatusLabel = "error", "异常"
+				v.Message += " · 容器健康检查失败"
+			default:
+				v.Status, v.StatusLabel = "warning", "待检查"
+				v.Message += " · 暂无容器健康结果"
 			}
 		}
 		views = append(views, v)

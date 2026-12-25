@@ -86,6 +86,22 @@ func auditActionDisplay(action string) string {
 		return "发布使用规则"
 	case "registration.toggle":
 		return "修改注册设置"
+	case "relay.cpr":
+		return "切换至 CPR"
+	case "relay.cpa":
+		return "切回 CPA / CPAMP"
+	case "relay.enable":
+		return "启用 CPR 上游账号"
+	case "relay.disable":
+		return "停用 CPR 上游账号"
+	case "relay.refresh":
+		return "刷新 CPR 账号额度"
+	case "relay.sync":
+		return "同步 CPR 客户端 Key"
+	case "relay.settings":
+		return "修改 CPR 提供商配置"
+	case "backup.cpr.request":
+		return "请求恢复 CPR"
 	case "backup.key.download":
 		return "下载备份恢复密钥"
 	case "backup.settings.update":
@@ -113,6 +129,16 @@ func auditTargetDisplay(action, id, label string) string {
 		target = strings.TrimSpace(id)
 	}
 	switch action {
+	case "relay.cpr", "relay.cpa", "relay.settings", "relay.sync":
+		return "接入后端"
+	case "relay.enable", "relay.disable", "relay.refresh":
+		if target == "gateway" || target == "" {
+			return "CPR 上游"
+		}
+		return "CPR 账号 " + target
+	case "backup.cpr.request":
+		return "CPR"
+
 	case "client_models.save":
 		return "客户端模型同步"
 	case "registration.toggle":

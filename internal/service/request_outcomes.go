@@ -114,8 +114,8 @@ func (k *Keys) reconcileRequestFailures(ctx context.Context, data *domain.Reques
 }
 
 func (k *Keys) queryUsageForRequestLog(ctx context.Context, req cpamp.AnalyticsRequest, userID string, refresh bool) (cpamp.AnalyticsResponse, error) {
-	value, err := k.queryUsageAnalytics(ctx, req, refresh)
-	if err != nil {
+	value, err := k.displayUsage(ctx, req, refresh)
+	if err != nil || value.PortalOnly {
 		return value, err
 	}
 	req.FromMS, req.ToMS = value.WindowFromMS, value.WindowToMS
@@ -131,8 +131,8 @@ func (k *Keys) queryUsageForRequestLog(ctx context.Context, req cpamp.AnalyticsR
 		return value, nil
 	}
 	if data != nil && data.RequiredUpstreamMS > 0 && value.GeneratedAtMS > 0 && value.GeneratedAtMS < data.RequiredUpstreamMS {
-		value, err = k.queryUsageAnalytics(ctx, req, true)
-		if err != nil {
+		value, err = k.displayUsage(ctx, req, true)
+		if err != nil || value.PortalOnly {
 			return value, err
 		}
 	}
@@ -293,11 +293,11 @@ func (k *Keys) annotateRequestFailures(ctx context.Context, value cpamp.Analytic
 		useGatewayOutcome := !e.Failed || failure.Reason == "idle_timeout" || failure.Reason == "connection_interrupted"
 		if useGatewayOutcome {
 			e.Failed = true
-			e.FailSummary = gatewayFailureMessage(failure.Reason)
+			e.FailSummary = GatewayFailureMessage(failure.Reason)
 		}
 		hasUpstreamStatus := e.FailStatusCode != nil && *e.FailStatusCode >= 200
 		useGatewayErrorCode := failure.StatusCode >= 400 && (useGatewayOutcome || !hasUpstreamStatus || *e.FailStatusCode < 400)
-		useInterruptedStreamCode := failure.Reason == "connection_interrupted" && failure.StatusCode >= 200 && !hasUpstreamStatus
+		useInterruptedStreamCode := failure.StatusCode >= 200 && failure.StatusCode < 400 && !hasUpstreamStatus
 		if useGatewayErrorCode || useInterruptedStreamCode {
 			code := int64(failure.StatusCode)
 			e.FailStatusCode = &code
@@ -307,8 +307,13 @@ func (k *Keys) annotateRequestFailures(ctx context.Context, value cpamp.Analytic
 	return value, nil
 }
 
-func gatewayFailureMessage(reason string) string {
+// GatewayFailureMessage formats portal-generated reasons consistently across request logs.
+func GatewayFailureMessage(reason string) string {
 	switch reason {
+	case "cpr_cancelled":
+		return "CPR request canceled"
+	case "cpr_failed":
+		return "CPR upstream request failed"
 	case "idle_timeout":
 		return "Gateway idle timeout: no I/O progress for 60 seconds"
 	case "upload_interrupted", "upload_interrupted_legacy":

@@ -85,6 +85,7 @@ type APIKey struct {
 }
 
 type ModelTestResult struct {
+	Backend   string
 	UserID    string
 	Model     string
 	Status    string

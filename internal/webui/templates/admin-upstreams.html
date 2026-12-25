@@ -1,6 +1,6 @@
 {{define "content"}}
 <div>
-<div class="page-head upstream-page-head"><div><span class="eyebrow">管理中心</span><h1>上游管理</h1><p class="muted">管理上游凭证、模型启停及用户侧别名。</p></div>{{if not (and .Relay .Relay.Active)}}<div class="filter-inline upstream-header-actions"><form method="post" action="/admin/upstreams/refresh" class="inline-form" data-upstream-config-refresh><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="channel" value="{{.Channel}}"><button class="button secondary" type="submit">刷新配置</button></form><form method="post" action="/quota/refresh" class="inline-form" data-upstream-quota-refresh data-refresh-running="{{.QuotaRefreshRunning}}" data-refresh-next="{{.QuotaRefreshNext}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="next" value="/admin/upstreams"><button class="button secondary" type="submit" {{if .QuotaRefreshDisabled}}disabled{{end}}>{{.QuotaRefreshLabel}}</button></form></div>{{end}}</div>
+<div class="page-head upstream-page-head"><div><span class="eyebrow">管理中心</span><h1>上游管理</h1><p class="muted">管理上游凭证、模型启停及用户侧别名。</p></div><div class="filter-inline upstream-header-actions"><form method="post" action="/admin/upstreams/refresh" class="inline-form" data-upstream-config-refresh><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="channel" value="{{.Channel}}"><button class="button secondary" type="submit">刷新配置</button></form><form method="post" action="/quota/refresh" class="inline-form" data-upstream-quota-refresh data-refresh-running="{{.QuotaRefreshRunning}}" data-refresh-next="{{.QuotaRefreshNext}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="next" value="/admin/upstreams"><button class="button secondary" type="submit" {{if .QuotaRefreshDisabled}}disabled{{end}}>{{.QuotaRefreshLabel}}</button></form></div></div>
 {{if .Relay}}{{template "relay-panel" .}}{{end}}
 <div class="alert {{.QuotaRefreshKind}}" role="status" aria-live="polite" data-upstream-quota-refresh-status data-refresh-kind="{{.QuotaRefreshKind}}" {{if not .QuotaRefreshMessage}}hidden{{end}}>{{.QuotaRefreshMessage}}</div>
 <script src="/static/upstream-quota-refresh.js?v={{assetVersion "upstream-quota-refresh.js"}}" defer></script>
@@ -159,7 +159,7 @@
 {{define "upstream-account-quota-row"}}<div class="upstream-account-quota"><div class="upstream-quota-heading"><span class="badge neutral">{{.Label}}</span><strong>{{.RemainingPercent}}%</strong>{{if .Plan}}<small class="muted">{{.Plan}}</small>{{end}}</div><div class="quota-progress {{.StatusClass}}" role="progressbar" aria-label="{{.Label}}额度剩余" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.RemainingPercent}}"><span style="width:{{.RemainingPercent}}%"></span></div><small class="muted">重置 {{.ResetAt}}</small></div>{{end}}
 
 {{define "relay-panel"}}
-<section class="card upstream-card section-gap" id="relay">
+<section class="card upstream-card section-gap" id="relay" data-upstream-quota-region="cpr">
 {{with .Relay}}
   <div class="section-head compact upstream-credentials-head">
     <div><h2>接入后端 <span class="badge success">{{if .Active}}CPR{{else}}CPA / CPAMP{{end}}</span></h2>
@@ -170,11 +170,11 @@
       {{else}}<button class="button primary" name="action" value="cpr">切换到 CPR</button>{{end}}
     </form>
   </div>
-  {{if .Notice}}<div class="alert success" role="status">{{.Notice}}</div>{{end}}
+  {{if .Notice}}<div class="alert success" role="status" data-relay-notice>{{.Notice}}</div>{{end}}
   {{if .Error}}<div class="alert danger" role="alert">{{.Error}}</div>{{end}}
   {{if and (not .Ready) (not .Error)}}<p class="alert warning">CPR 暂无可用上游账号，请先在 CPR 管理页添加并启用账号。</p>{{end}}
   <div class="section-head compact">
-    <div><strong>codex-proxy-rs</strong><p class="muted small">上游账号 {{len .Accounts}} 个</p></div>
+    <div><strong>codex-proxy-rs</strong><p class="muted small">上游账号 {{len .Accounts}} 个 · 已启用 {{.EnabledCount}} 个 · 已停用 {{.DisabledCount}} 个</p></div>
   </div>
   {{range .Accounts}}
     <article class="upstream-row upstream-row-codex">

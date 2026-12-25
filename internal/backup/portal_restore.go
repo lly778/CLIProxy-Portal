@@ -82,6 +82,7 @@ type restoreTarget struct {
 }
 type databaseTransaction struct {
 	CPR               bool                `json:"cpr,omitempty"`
+	CPRBootstrap      bool                `json:"cpr_bootstrap,omitempty"`
 	Mode              string              `json:"mode"`
 	Phase             string              `json:"phase"`
 	Rollback          string              `json:"rollback"`
@@ -200,6 +201,7 @@ func replacePortalDatabase(ctx context.Context, dir, restored string, p PortalRe
 		return "", errors.New("存在未完成的恢复事务，请先处理回退")
 	}
 	withCPR := false
+	var cold *cprBootstrap
 	if selected == CPRRestoreMode || selected == RebuildRestoreMode {
 		present, err := cprBundle(restored)
 		if err != nil {
@@ -211,9 +213,18 @@ func replacePortalDatabase(ctx context.Context, dir, restored string, p PortalRe
 		if present {
 			driver, ok := service.(*dockerPortal)
 			if !ok || !p.defaultHostLayout() {
-				return "", errors.New("需要已安装 CPR 的标准宿主机")
+				return "", errors.New("CPR 恢复需要标准宿主机部署")
 			}
-			if err := verifyCPRConfig(restored); err != nil {
+			if selected == RebuildRestoreMode && !cprInstalled() && p.Bootstrap == autoBootstrap {
+				cold, err = readCPRBootstrap(restored)
+				if err != nil {
+					return "", err
+				}
+				driver.cprCold = cold
+				if err = driver.prepareColdCPR(ctx); err != nil {
+					return "", err
+				}
+			} else if err := verifyCPRConfig(restored); err != nil {
 				return "", err
 			}
 			withCPR, driver.cpr = true, true
@@ -249,6 +260,9 @@ func replacePortalDatabase(ctx context.Context, dir, restored string, p PortalRe
 	targets = append(targets, credentialTargets(dir, credentials)...)
 	if withCPR && selected == RebuildRestoreMode {
 		targets = append(targets, cprTargets()...)
+		if cold != nil {
+			targets = append(targets, cprDeploymentTargets()...)
+		}
 	}
 	if err := validateAdditionalTargets(targets); err != nil {
 		return "", err
@@ -256,7 +270,7 @@ func replacePortalDatabase(ctx context.Context, dir, restored string, p PortalRe
 	if err := restoreSpace(targets, restored, dir); err != nil {
 		return "", err
 	}
-	j := databaseTransaction{CPR: withCPR, Mode: selected, Phase: "preparing", Targets: targets, Credentials: credentials}
+	j := databaseTransaction{CPR: withCPR, CPRBootstrap: cold != nil, Mode: selected, Phase: "preparing", Targets: targets, Credentials: credentials}
 	if selected == RebuildRestoreMode {
 		deployment, ok := service.(deploymentController)
 		if !ok {
@@ -290,6 +304,12 @@ func replacePortalDatabase(ctx context.Context, dir, restored string, p PortalRe
 			_ = os.RemoveAll(rollbackDir)
 		}
 	}()
+	if cold != nil {
+		cold.batch = j.Rollback
+		if err = cold.compose(ctx, false); err != nil {
+			return "", err
+		}
+	}
 	reportRestorePhase(ctx, "stage_data")
 	for index := range j.Targets {
 		target := &j.Targets[index]
@@ -300,6 +320,9 @@ func replacePortalDatabase(ctx context.Context, dir, restored string, p PortalRe
 		}
 		info, err := os.Lstat(target.Path)
 		if err == nil {
+			if cold != nil && strings.HasPrefix(target.Archive, cprPrefix) && target.Path != cprOverlay {
+				return "", errors.New("重建前出现了已有的 CPR 数据")
+			}
 			target.Exists = true
 			if (target.Kind == "directory" && !info.IsDir()) || (target.Kind != "directory" && !info.Mode().IsRegular()) {
 				return "", errors.New("恢复目标类型无效，不允许链接")
@@ -315,7 +338,7 @@ func replacePortalDatabase(ctx context.Context, dir, restored string, p PortalRe
 		candidate := filepath.Join(stage, "candidate")
 		source := filepath.Join(restored, filepath.FromSlash(target.Archive))
 		if strings.HasPrefix(target.Archive, cprPrefix) {
-			if err = stageCPRTarget(ctx, *target, source, candidate); err != nil {
+			if err = stageCPRTarget(ctx, *target, source, candidate, cold); err != nil {
 				return "", err
 			}
 			continue
@@ -356,7 +379,7 @@ func replacePortalDatabase(ctx context.Context, dir, restored string, p PortalRe
 	}
 	reportRestorePhase(ctx, "stop_services")
 	err = service.Stop(ctx)
-	if err == nil && withCPR {
+	if err == nil && withCPR && cold == nil {
 		err = checkCPRData()
 	}
 	if err == nil {
@@ -482,6 +505,8 @@ func prepareTarget(target restoreTarget, staged string) error {
 			err = f.Chown(999, 1000)
 		case cprData, cprPrefix + "admin_key":
 			err = f.Chown(10001, 10001)
+		case cprCompose, cprPortalCompose:
+			err = f.Chown(0, 0)
 		case cprConfig:
 			err = f.Chown(0, 10001)
 			mode = 0640
@@ -623,6 +648,14 @@ func recoverDatabaseTransaction(ctx context.Context, dir string, p PortalRestore
 	targets = append(targets, credentialTargets(dir, j.Credentials)...)
 	if j.CPR && j.Mode == RebuildRestoreMode {
 		targets = append(targets, cprTargets()...)
+	}
+	if j.CPRBootstrap {
+		driver, ok := service.(*dockerPortal)
+		if !ok || !j.CPR || j.Mode != RebuildRestoreMode || p.Bootstrap != autoBootstrap {
+			return errors.New("CPR 重建事务无效")
+		}
+		driver.cprCold = &cprBootstrap{batch: j.Rollback}
+		targets = append(targets, cprDeploymentTargets()...)
 	}
 	if err := validateAdditionalTargets(targets); err != nil {
 		return err

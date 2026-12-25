@@ -24,7 +24,7 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 		return nil, nil
 	}
 	value := &cpamp.AnalyticsResponse{Granularity: req.Include.Granularity, GeneratedAtMS: req.NowMS}
-	if req.Include.Summary || req.Include.Timeline || req.Include.APIKeyStats {
+	if req.Include.Summary || req.Include.ModelStats || req.Include.Timeline || req.Include.APIKeyStats {
 		rows, e := k.Store.AGYAggregates(ctx, req.FromMS, req.ToMS, f.APIKeyHashes, f.Models...)
 		if e != nil {
 			return nil, e
@@ -68,7 +68,7 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 				v.LastSeenMS = max(v.LastSeenMS, r.Last)
 				keys[r.Key] = v
 			}
-			if req.Include.Summary {
+			if req.Include.Summary || req.Include.ModelStats {
 				v := models[r.Model]
 				v.Model = r.Model
 				v.Calls += r.Calls
@@ -147,15 +147,36 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 			known := r.Usage.Known
 			e := cpamp.EventRow{PortalTimingID: r.TimingID, PortalUserID: r.User, PortalUsageKnown: &known, RequestID: "agy:" + r.TimingID, EventHash: "agy:" + r.TimingID, TimestampMS: r.At, APIKeyHash: r.Key, Model: r.Model, RequestedModel: r.Requested, ResolvedModel: r.Model, ResponseModel: r.Model, Source: "agy", Endpoint: "/v1/responses", Path: "/v1/responses", Method: "POST", ReasoningEffort: r.Effort, InputTokens: r.Usage.Input, OutputTokens: r.Usage.Output, CacheReadTokens: r.Usage.Cache, ReasoningTokens: r.Usage.Reasoning, TotalTokens: r.Usage.Total, LatencyMS: &latency, Failed: r.Failed, FailSummary: r.Reason}
 			if r.RelayPath != "" {
+				e.PortalNative = r.NativeOnly
+				e.UserAgent = r.UserAgent
+				e.UpstreamOutcome = r.NativeOutcome
 				e.RequestID = "cpr:" + r.TimingID
 				e.EventHash = e.RequestID
 				e.Source = "cpr"
 				e.Endpoint = r.RelayPath
 				e.Path = r.RelayPath
 			}
-			if r.Status >= 400 {
-				code := int64(r.Status)
-				e.FailStatusCode = &code
+			if r.Failed {
+				if r.Status >= 100 && r.Status <= 599 {
+					code := int64(r.Status)
+					e.FailStatusCode = &code
+				}
+				e.UpstreamHTTPStatus = r.UpstreamStatus
+				switch r.Reason {
+				case "", "connection_interrupted", "client_write_failed", "agy_stream_interrupted", "cpr_failed", "cpr_cancelled":
+					switch {
+					case r.NativeOutcome == "cancelled" || r.Reason == "cpr_cancelled":
+						e.FailSummary = GatewayFailureMessage("cpr_cancelled")
+					case r.NativeOutcome == "failed" || r.Reason == "cpr_failed":
+						e.FailSummary = GatewayFailureMessage("cpr_failed")
+					case r.Status >= 400 || r.UpstreamStatus >= 400:
+						e.FailSummary = GatewayFailureMessage("upstream_failed")
+					default:
+						e.FailSummary = GatewayFailureMessage("connection_interrupted")
+					}
+				case "upstream_failed", "idle_timeout", "upload_interrupted", "upload_interrupted_legacy", "preparation_failed":
+					e.FailSummary = GatewayFailureMessage(r.Reason)
+				}
 			}
 			page.Items = append(page.Items, e)
 		}
@@ -227,7 +248,32 @@ func withAGYUsage(value cpamp.AnalyticsResponse) cpamp.AnalyticsResponse {
 	for _, v := range keys {
 		value.APIKeyStats = append(value.APIKeyStats, v)
 	}
-	value.ModelStats = append(append([]cpamp.ModelUsageStat(nil), value.ModelStats...), n.ModelStats...)
+	// Group by actual model after CPAMP's incremental snapshot has been
+	// validated. Never mutate a cached source or sum success percentages.
+	byModel := make(map[string]cpamp.ModelUsageStat, len(value.ModelStats)+len(n.ModelStats))
+	for _, source := range [][]cpamp.ModelUsageStat{value.ModelStats, n.ModelStats} {
+		for _, row := range source {
+			id := strings.TrimSpace(row.Model)
+			v := byModel[id]
+			v.Model = id
+			v.Calls += row.Calls
+			v.SuccessCalls += row.SuccessCalls
+			v.FailureCalls += row.FailureCalls
+			v.InputTokens += row.InputTokens
+			v.OutputTokens += row.OutputTokens
+			v.TotalTokens += row.TotalTokens
+			v.Cost += row.Cost
+			byModel[id] = v
+		}
+	}
+	value.ModelStats = make([]cpamp.ModelUsageStat, 0, len(byModel))
+	for _, row := range byModel {
+		if row.Calls > 0 {
+			row.SuccessRate = float64(row.SuccessCalls) / float64(row.Calls)
+		}
+		value.ModelStats = append(value.ModelStats, row)
+	}
+	sort.Slice(value.ModelStats, func(i, j int) bool { return value.ModelStats[i].Model < value.ModelStats[j].Model })
 	points := map[int64]cpamp.UsageTimelinePoint{}
 	for _, v := range value.Timeline {
 		points[v.BucketMS] = v

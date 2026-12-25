@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"cliproxy-portal/internal/domain"
+	"cliproxy-portal/internal/store"
 )
 
 var ErrClientModelsUnavailable = errors.New("管理员尚未设置客户端模型配置")
@@ -30,9 +31,52 @@ func (k *Keys) PublishedClientModels(ctx context.Context) (domain.ClientModels, 
 			declared[strings.ToLower(model.ID)] = model.SupportedReasoningLevels
 		}
 	}
-	for index := range config.Models {
-		config.Models[index].ReasoningLevels = nil
-		config.Models[index].SupportedReasoningLevels = append([]string(nil), declared[strings.ToLower(config.Models[index].ID)]...)
+	var policy store.RelayPolicy
+	if k.Relay.Active() {
+		policy, err = k.Store.RelayPolicy(ctx)
+		if err != nil {
+			return domain.ClientModels{}, err
+		}
 	}
+	return publishedModels(config, declared, policy)
+}
+
+// Apply the selected backend's visibility and caps on a copy. A switch back to
+// CPA must preserve the administrator's stored defaults and all AGY models.
+func publishedModels(config domain.ClientModels, declared map[string][]string, policy store.RelayPolicy) (domain.ClientModels, error) {
+	models := make([]domain.ClientModel, 0, len(config.Models))
+	defaultVisible := false
+	for _, m := range config.Models {
+		cap, blocked := policy.Resolve(m.ID)
+		if blocked {
+			continue
+		}
+		m.ReasoningLevels = nil
+		m.SupportedReasoningLevels = cappedReasoningLevels(declared[strings.ToLower(m.ID)], cap)
+		if cap != "" && m.DefaultReasoning != "" && !WithinReasoningCap(m.DefaultReasoning, cap) {
+			m.DefaultReasoning = cap
+			if levels := m.SupportedReasoningLevels; len(levels) > 0 && !containsFold(levels, cap) {
+				m.DefaultReasoning = levels[len(levels)-1]
+			}
+		}
+		models = append(models, m)
+		defaultVisible = defaultVisible || m.ID == config.DefaultModel
+	}
+	if len(models) == 0 {
+		return domain.ClientModels{}, ErrClientModelsUnavailable
+	}
+	if !defaultVisible {
+		config.DefaultModel = models[0].ID
+	}
+	config.Models = models
 	return config, config.Validate()
+}
+func cappedReasoningLevels(levels []string, cap string) []string {
+	var out []string
+	for _, level := range levels {
+		if cap == "" || WithinReasoningCap(level, cap) {
+			out = append(out, level)
+		}
+	}
+	return out
 }

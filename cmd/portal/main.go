@@ -116,6 +116,7 @@ func backupCommand(args []string) error {
 		fmt.Println("恢复密钥已导出；请另行保管，不要仅留在原服务器。")
 		return nil
 	case "check-cpr":
+		bootstrap := fs.Bool("bootstrap", false, "按新机部署模板和固定数据库镜像验证")
 		policy := fs.String("restore-config", "", "宿主机恢复策略 restore.json")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -123,7 +124,7 @@ func backupCommand(args []string) error {
 		if *policy == "" || fs.NArg() != 0 {
 			return errors.New("请指定 --restore-config")
 		}
-		if err := backup.CheckCPR(ctx, *policy); err != nil {
+		if err := backup.CheckCPR(ctx, *policy, *bootstrap); err != nil {
 			return err
 		}
 		fmt.Println("CPR 配置、PostgreSQL 和 Redis 隔离恢复验证通过。")
@@ -309,6 +310,22 @@ func serve(cfg config.Config, st *store.Store) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	go background(ctx, st, keys, cfg, logger, captureVault)
+	if keys.Relay != nil {
+		go func() {
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for {
+				if err := keys.SyncRelayUsage(ctx); err != nil && ctx.Err() == nil {
+					logger.Warn("CPR usage reconciliation failed", "error", err)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	}
 	go app.Resources.Run(ctx)
 	errCh := make(chan error, 1)
 	go func() {

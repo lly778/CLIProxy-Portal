@@ -95,11 +95,37 @@ func (r *Remote) call(ctx context.Context, path string, in, out any, key string)
 	return nil
 }
 
+// Health checks CPR's own dependency probes and workers, without sending
+// user credentials, starting generation or charging an account.
+func (r *Remote) Health(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	for _, path := range []string{"/readyz", "/healthz"} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.endpoint.String()+path, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := r.http.Do(req)
+		if err != nil {
+			return errors.New("CPR 健康接口无法连接")
+		}
+		resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			return fmt.Errorf("CPR 健康检查未通过（HTTP %d）", resp.StatusCode)
+		}
+	}
+	return nil
+}
+
 type Account struct {
 	ID, Name, Email, Provider, Status, PlanTypeDisplay string
 	Enabled                                            bool
 	Quota                                              struct {
-		Windows []struct {
+		RefreshedAt  string
+		LimitReached bool
+		Windows      []struct {
+			AccountWide                                               *bool
+			LimitReached                                              bool
 			LabelDisplay, WindowLabelDisplay, ResetAt, ResetAtDisplay string
 			WindowSeconds                                             int64
 			UsedPercent                                               *float64
@@ -109,6 +135,23 @@ type Account struct {
 }
 
 func (a Account) Available() bool { return a.Enabled && a.Status == "normal" }
+
+// Missing quota details are common on non-subscription accounts. Reject
+// known exhausted account-wide windows, not unrelated model-specific limits.
+func (a Account) CanServe() bool {
+	if !a.Available() || a.Quota.LimitReached {
+		return false
+	}
+	for _, w := range a.Quota.Windows {
+		if w.AccountWide != nil && !*w.AccountWide || w.Stale {
+			continue
+		}
+		if w.LimitReached || w.UsedPercent != nil && *w.UsedPercent >= 100 {
+			return false
+		}
+	}
+	return true
+}
 func (r *Remote) Accounts(ctx context.Context) ([]Account, error) {
 	var rows []Account
 	for page := 1; page <= 100; page++ {
@@ -175,6 +218,9 @@ func (r *Remote) Register(ctx context.Context, raw, name string) (string, error)
 	}
 	return result.ID, err
 }
+func (r *Remote) DisableKey(ctx context.Context, id string) error {
+	return r.call(ctx, "/api/admin/client-keys/disable", map[string]string{"id": id}, nil, "")
+}
 func (r *Remote) Delete(ctx context.Context, id string) error {
 	return r.call(ctx, "/api/admin/client-keys/delete", map[string]string{"id": id}, nil, "")
 }
@@ -185,28 +231,34 @@ func (r *Remote) Match(ctx context.Context, rows []Entry, raw string) (Entry, er
 		if row.Prefix == "" || !strings.HasPrefix(raw, row.Prefix) {
 			continue
 		}
-		// Portal keys share the same prefix. Avoid repeatedly reading the same
-		// credential for every other user in the inventory.
-		version := row.ID + "@" + row.UpdatedAt
-		if known, ok := r.verified.Load(version); ok {
-			if known == cpamp.HashAPIKey(raw) {
-				return row, nil
-			}
-			continue
-		}
-		var value struct{ PlaintextKey string }
-		if err := r.call(ctx, "/api/admin/client-keys/reveal?id="+url.QueryEscape(row.ID), nil, &value, ""); err != nil {
+		digest, err := r.EntryDigest(ctx, row)
+		if err != nil {
 			return Entry{}, err
 		}
-		if value.PlaintextKey == "" {
-			return Entry{}, errors.New("CPR 未确认 Key 身份")
-		}
-		r.verified.Store(version, cpamp.HashAPIKey(value.PlaintextKey))
-		if raw == value.PlaintextKey {
+		if digest == cpamp.HashAPIKey(raw) {
 			return row, nil
 		}
 	}
 	return Entry{}, nil
+}
+
+// EntryDigest verifies identity using CPR's immutable key ID and revision.
+// The plaintext is only needed in memory while computing the portal digest.
+func (r *Remote) EntryDigest(ctx context.Context, row Entry) (string, error) {
+	version := row.ID + "@" + row.UpdatedAt
+	if cached, ok := r.verified.Load(version); ok {
+		return cached.(string), nil
+	}
+	var value struct{ PlaintextKey string }
+	if err := r.call(ctx, "/api/admin/client-keys/reveal?id="+url.QueryEscape(row.ID), nil, &value, ""); err != nil {
+		return "", err
+	}
+	if value.PlaintextKey == "" || row.ID == "" {
+		return "", errors.New("CPR 未确认 Key 身份")
+	}
+	hash := cpamp.HashAPIKey(value.PlaintextKey)
+	r.verified.Store(version, hash)
+	return hash, nil
 }
 func (r *Remote) Models(ctx context.Context, raw string) (cpamp.ModelListResponse, error) {
 	var list cpamp.ModelListResponse

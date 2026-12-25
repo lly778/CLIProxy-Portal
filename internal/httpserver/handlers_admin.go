@@ -324,7 +324,10 @@ func (s *Server) adminUsers(w http.ResponseWriter, r *http.Request) {
 	usageByUser := make(map[string]cpamp.UsageSummary)
 	usageLoaded := directoryErr == nil
 	now := time.Now().UTC()
-	stats, usageErr := s.Keys.APIKeyUsage(r.Context(), hashes, now.AddDate(0, 0, -7), now)
+	stats, partial, usageErr := s.Keys.APIKeyUsageWithCoverage(r.Context(), hashes, now.AddDate(0, 0, -7), now)
+	if partial {
+		v.Notice = service.LocalUsageNotice
+	}
 	if usageErr != nil {
 		usageLoaded = false
 		if v.Error == "" {
@@ -462,6 +465,7 @@ func (s *Server) renderAdminUser(w http.ResponseWriter, r *http.Request, target 
 	a = s.usageWithGatewayFailures(r.Context(), a, from, to, target.ID, 100)
 	summary, daily, models, requests := s.usageViews(a, from, to)
 	v := webui.AdminUserDetailView{LayoutView: s.layout(actor, currentToken(r), target.Name, "admin-users"), Target: s.userView(target), Key: s.keyView(target), StatusCard: s.adminStatusCard(target), Usage: summary, Daily: daily, Trend: usageTrend(daily), ByModel: models, Requests: requests, CanApprove: target.Status == domain.StatusPending || target.Status == domain.StatusRejected, CanReject: target.Status == domain.StatusPending, CanSuspend: target.Status == domain.StatusApproved, CanUnsuspend: target.Status == domain.StatusSuspended, CanDelete: target.ID != actor.ID, CanReset: target.Status != domain.StatusDeleted, CanChangePhone: target.Status != domain.StatusDeleted, DeleteWarning: "将先撤销 API Key，再永久匿名化账号。此操作不可恢复。"}
+	v.Notice = a.AGYUsageNote
 	if target.IsAdmin() {
 		canDemote := target.ID != actor.ID
 		if canDemote && target.Status == domain.StatusApproved {
@@ -700,7 +704,8 @@ func (s *Server) adminRegistration(w http.ResponseWriter, r *http.Request) {
 func (s *Server) adminUpstreams(w http.ResponseWriter, r *http.Request) {
 	if s.Keys.Relay.Active() {
 		r = r.WithContext(cpamp.WithUpstreamReadCache(r.Context()))
-		v := webui.AdminUpstreamsView{LayoutView: s.layout(currentUser(r), currentToken(r), "上游管理", "admin-upstreams"), Channel: "codex", HideChannel: true}
+		v := webui.AdminUpstreamsView{LayoutView: s.layout(currentUser(r), currentToken(r), "上游管理", "admin-upstreams"), Channel: "cpr", HideChannel: true}
+		s.loadUpstreamRefresh(r, &v)
 		s.loadRelay(r, &v)
 		if msg := r.URL.Query().Get("msg"); msg != "" {
 			v.Relay.Notice = msg
@@ -760,6 +765,12 @@ func (s *Server) adminUpstreams(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	v.CompatibleModelPanels = s.compatibleModelPanels(r)
+	s.loadUpstreamRefresh(r, &v)
+	s.loadRelay(r, &v)
+	_ = s.UI.Render(w, webui.PageAdminUpstreams, v)
+}
+
+func (s *Server) loadUpstreamRefresh(r *http.Request, v *webui.AdminUpstreamsView) {
 	refresh := s.Keys.QuotaRefreshStatus()
 	v.QuotaRefreshLabel = "刷新额度"
 	v.QuotaRefreshMessage = refresh.Message
@@ -783,8 +794,6 @@ func (s *Server) adminUpstreams(w http.ResponseWriter, r *http.Request) {
 	if message := r.URL.Query().Get("quota_msg"); message != "" {
 		v.QuotaRefreshMessage = message
 	}
-	s.loadRelay(r, &v)
-	_ = s.UI.Render(w, webui.PageAdminUpstreams, v)
 }
 
 func (s *Server) compatibleModelPanels(r *http.Request) []webui.AdminUpstreamsView {
@@ -1074,8 +1083,10 @@ func (s *Server) adminRequests(w http.ResponseWriter, r *http.Request) {
 		events.TotalCount = int64(len(events.Items))
 	}
 	now := time.Now().UTC()
-	events = s.supplementGatewayFailures(r.Context(), events, now.AddDate(-10, 0, 0), now, "", 100)
+	// The log is current through this millisecond. Store ranges are half-open.
+	events = s.supplementGatewayFailures(r.Context(), events, now.AddDate(-10, 0, 0), now.Add(time.Millisecond), "", 100)
 	v := webui.AdminRequestsView{LayoutView: s.layout(u, currentToken(r), "全局日志", "admin-requests"), Shown: strconv.Itoa(len(events.Items)), Total: compactNumber(events.TotalCount)}
+	v.Notice = events.PortalNote
 	if err != nil {
 		v.Error = "全局调用元数据暂时不可用"
 		s.Logger.Warn("list global request metadata", "error", err)
@@ -1126,6 +1137,39 @@ func (s *Server) adminSystem(w http.ResponseWriter, r *http.Request) {
 		next.retrying = s.Keys.Reconcile(r.Context()) != nil
 		next.checks = append(next.checks, s.keyReconcileHealthView())
 		next.healthReady = true
+	}
+	if v.CPRConfigured {
+		if scope == "health" {
+			c, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			_ = s.Keys.SyncRelayUsage(c)
+			cancel()
+		}
+		report := s.Keys.RelaySyncStatus()
+		x := report.Summary
+		v.CPRUsage = "正在读取 CPR 原生记录"
+		if !report.CheckedAt.IsZero() {
+			v.CPRUsage = fmt.Sprintf("近 24 小时与门户匹配 %d 条，另有 %d 条仅见于 CPR。", x.Gateway, x.Native)
+			if x.Interrupted > 0 {
+				v.CPRUsage += fmt.Sprintf("其中 %d 条上游成功、门户未完整交付。", x.Interrupted)
+			}
+			if x.Supplement > 0 {
+				v.CPRUsage += fmt.Sprintf("%d 条无法关联交付记录，仅补计 %d Token，不增加请求次数。", x.Supplement, x.SupplementTokens)
+			}
+			if x.Review > 0 {
+				v.CPRUsage += fmt.Sprintf("%d 条可能重复，暂未计入。", x.Review)
+			}
+			if x.Unassigned > 0 {
+				v.CPRUsage += fmt.Sprintf("%d 条尚未确认 Key 归属，暂未计入。", x.Unassigned)
+			}
+			if report.Pending {
+				v.CPRUsage += "尚有记录等待核对。"
+			}
+			if report.Failed {
+				v.CPRUsage += "本次同步未完成，后台将自动重试。"
+			}
+			v.CPRWarning = report.Failed || report.Pending || x.Review > 0 || x.Unassigned > 0
+			v.CPRUsage += " 检查时间 " + s.formatTime(report.CheckedAt)
+		}
 	}
 	snapshot := s.mergeSystemChecks(next)
 	if snapshot.storageReady {

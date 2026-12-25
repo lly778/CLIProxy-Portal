@@ -32,6 +32,9 @@ func (s *Server) keyReconcileHealthView() webui.HealthCheckView {
 	if status.Retrying {
 		v.StatusLabel = "正在重试"
 		v.Metric, v.Message = "正在重试", "对账未完成，系统将自动重试"
+		if status.Difference != "" {
+			v.Metric, v.Message = "存在差异", status.Difference
+		}
 	} else {
 		v.Status, v.StatusLabel = "healthy", "正常"
 		v.Metric, v.Message = "对账正常", "门户与上游 Key 状态已同步"
@@ -297,17 +300,38 @@ func (s *Server) gatewayHealthView(ctx context.Context) webui.HealthCheckView {
 
 func (s *Server) cpaUpstreamHealthView(ctx context.Context) webui.HealthCheckView {
 	v := webui.HealthCheckView{Component: "CPA 上游", Metric: "—", CheckedAt: s.formatTime(time.Now())}
+	if s.Keys != nil && s.Keys.Relay.Active() {
+		start := time.Now()
+		v.Component = "CPR 上游"
+		v.Status, v.StatusLabel, v.Metric, v.Message = "error", "异常", "需检查", "CPR 健康检查未通过"
+		if err := s.Keys.Relay.Health(ctx); err == nil {
+			accounts, err := s.Keys.Relay.Accounts(ctx)
+			if err != nil {
+				v.Message = "CPR 管理接口不可用"
+			} else {
+				v.Status, v.StatusLabel, v.Metric, v.Message = "warning", "需关注", "无可用账号", "CPR 暂无可用上游账号"
+				for _, account := range accounts {
+					if account.CanServe() {
+						v.Status, v.StatusLabel, v.Metric, v.Message = "healthy", "正常", "服务可用", "CPR 健康检查通过，有可用账号"
+						if match, err := s.Keys.RelayMappingsMatch(ctx); err != nil {
+							v.Status, v.StatusLabel, v.Metric, v.Message = "warning", "需关注", "配置待核对", "CPR 可用，模型映射暂时无法核对"
+						} else if !match {
+							v.Status, v.StatusLabel, v.Metric, v.Message = "warning", "需关注", "模型映射不一致", "请在上游管理核对 CPR 别名与门户模型规则"
+						}
+						break
+					}
+				}
+			}
+		}
+		v.Latency = time.Since(start).Round(time.Millisecond).String()
+		return v
+	}
 	if s.Cfg.CPAUpstreamURL == "" {
 		v.Status, v.StatusLabel, v.Metric, v.Message = "warning", "未配置", "未配置", "未设置 CPA 上游地址"
 		return v
 	}
 	start := time.Now()
 	target := s.Cfg.CPAUpstreamURL
-	if s.Keys != nil && s.Keys.Relay.Active() {
-		u := s.Keys.Relay.Target()
-		target = u.String()
-		v.Component = "CPR 上游"
-	}
 	endpoint, err := cpaProbeURL(target)
 	var status int
 	if err == nil {
@@ -347,13 +371,14 @@ func (s *Server) modelUpstreamHealthView(ctx context.Context) webui.HealthCheckV
 			agyOK = true
 		}
 	}
-	if s.Cfg.CPAUpstreamURL == "" {
+	unconfigured := s.Cfg.CPAUpstreamURL == "" && !s.Keys.Relay.Active()
+	if unconfigured {
 		v.Message = message
 	} else {
 		v.Message += " · " + message
 	}
 	switch {
-	case agyOK && (cpaOK || s.Cfg.CPAUpstreamURL == ""):
+	case agyOK && (cpaOK || unconfigured):
 		v.Status, v.StatusLabel, v.Metric = "healthy", "正常", "服务可用"
 	case cpaOK || agyOK:
 		v.Status, v.StatusLabel, v.Metric = "warning", "需关注", "部分可用"

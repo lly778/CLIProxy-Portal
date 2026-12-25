@@ -38,6 +38,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	analytics = s.usageWithGatewayFailures(r.Context(), analytics, from, to, u.ID, 10)
 	summary, _, _, requests := s.usageViews(analytics, from, to)
 	v := webui.DashboardView{LayoutView: s.layout(u, currentToken(r), "账户概览", "dashboard"), Greeting: u.Name + "，你好", StatusCard: s.statusCard(u), Key: s.keyView(u), Usage: summary, RecentUsage: requests}
+	v.Notice = analytics.AGYUsageNote
 	if analytics.RequestLogNote != "" {
 		v.Notice = analytics.RequestLogNote
 	}
@@ -310,8 +311,9 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, err := s.Keys.UserRequests(r.Context(), u.ID, u.CreatedAt, 100)
-	page = s.supplementGatewayFailures(r.Context(), page, u.CreatedAt, time.Now().UTC(), u.ID, 100)
+	page = s.supplementGatewayFailures(r.Context(), page, u.CreatedAt, time.Now().UTC().Add(time.Millisecond), u.ID, 100)
 	v := webui.ActivityView{LayoutView: s.layout(u, currentToken(r), "模型请求日志", "activity")}
+	v.Notice = page.PortalNote
 	if err != nil {
 		s.Logger.Warn("list user request metadata", "error", err)
 		v.Error = "模型请求日志暂时不可用"
@@ -331,6 +333,15 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	start = time.Now()
 	_, err = s.Keys.CPAMP.Health(r.Context())
 	v.Checks = append(v.Checks, healthView("用量与管理服务", err, time.Since(start), s))
+	if remote := s.Keys.Relay; remote != nil {
+		start = time.Now()
+		name := "CPR 模型服务（备用）"
+		if remote.Active() {
+			name = "CPR 模型服务（当前）"
+		}
+		err = remote.Health(r.Context())
+		v.Checks = append(v.Checks, healthView(name, err, time.Since(start), s))
+	}
 	_ = s.UI.Render(w, webui.PageHealth, v)
 }
 
@@ -392,7 +403,7 @@ func (s *Server) modelsTest(w http.ResponseWriter, r *http.Request) {
 	selected := strings.TrimSpace(r.FormValue("model"))
 	result, err := s.Keys.TestModel(r.Context(), u.ID, selected, s.Cfg.CPAAPIBaseURL)
 	now := time.Now().UTC()
-	record := domain.ModelTestResult{UserID: u.ID, Model: selected, Status: "success", Message: "已完成一次最小真实请求，Key、CPA 与模型上游链路正常。", LatencyMS: result.Latency.Milliseconds(), TestedAt: now}
+	record := domain.ModelTestResult{UserID: u.ID, Backend: result.Backend, Model: selected, Status: "success", Message: "已完成一次最小真实请求，Key、" + result.Backend + " 与模型上游链路正常。", LatencyMS: result.Latency.Milliseconds(), TestedAt: now}
 	if err != nil {
 		if errors.Is(err, service.ErrKeyExternallyRevoked) {
 			s.audit(r, u, "key.test.external_revoked", u.ID, "CPA 中已不存在")
@@ -406,7 +417,7 @@ func (s *Server) modelsTest(w http.ResponseWriter, r *http.Request) {
 		latency := result.Latency.Round(time.Millisecond)
 		s.audit(r, u, "key.model_test", selected, "latency="+latency.String())
 	}
-	if selected != "" && len(selected) <= 256 && !strings.ContainsAny(selected, "\r\n\x00") {
+	if (result.Backend == "AGY" || result.Backend == s.Keys.BackendLabel()) && selected != "" && len(selected) <= 256 && !strings.ContainsAny(selected, "\r\n\x00") {
 		if saveErr := s.Store.UpsertModelTestResult(r.Context(), record); saveErr != nil {
 			s.Logger.Error("save model test result", "user_id", u.ID, "model", selected, "error", saveErr)
 		}
@@ -465,7 +476,16 @@ func (s *Server) renderModels(w http.ResponseWriter, r *http.Request, items []cp
 		v.Error = "无法读取已保存的模型测试结果"
 	}
 	resultByModel := make(map[string]domain.ModelTestResult, len(results))
+	settings, _ := s.Store.AGYSettings(r.Context())
+	currentBackend := s.Keys.BackendLabel()
 	for _, result := range results {
+		backend := currentBackend
+		if _, ok := settings.Resolve(result.Model); ok || strings.HasPrefix(result.Model, "agy/") {
+			backend = "AGY"
+		}
+		if result.Backend != backend {
+			continue
+		}
 		resultByModel[result.Model] = result
 	}
 	items = append([]cpamp.Model(nil), items...)

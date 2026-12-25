@@ -26,6 +26,7 @@ import (
 
 type Keys struct {
 	Relay               *relay.Remote
+	relayUsage          relayUsageState
 	routeMu             sync.Mutex
 	AGY                 *agy.Client
 	Store               *store.Store
@@ -74,8 +75,9 @@ type quotaPoolCache struct {
 }
 
 type directQuotaItem struct {
-	RowKey  string
-	Windows []cpamp.CodexQuotaWindow
+	Unavailable bool
+	RowKey      string
+	Windows     []cpamp.CodexQuotaWindow
 }
 
 // UpstreamQuotaPool is a privacy-preserving summary of current provider quota.
@@ -192,6 +194,9 @@ func (k *Keys) StartQuotaRefresh(channels ...string) (QuotaRefreshStatus, error)
 		if err != nil {
 			return QuotaRefreshStatus{}, err
 		}
+		if channel == "cpr" && k.Relay.Active() {
+			channel = "codex"
+		}
 		if channel != "codex" && channel != "antigravity" && !(channel == "agy" && k.AGY != nil) {
 			return QuotaRefreshStatus{}, errors.New("该渠道暂未接入额度查询")
 		}
@@ -200,7 +205,10 @@ func (k *Keys) StartQuotaRefresh(channels ...string) (QuotaRefreshStatus, error)
 	typed, ok := k.CPAMP.(interface {
 		ListAuthFiles(context.Context) ([]cpamp.AuthFile, error)
 	})
-	if !ok && !selected["agy"] {
+	if k.Relay.Active() && selected["codex"] {
+		selected["cpr"] = true
+	}
+	if !ok && !selected["agy"] && !selected["cpr"] {
 		return QuotaRefreshStatus{}, errors.New("CPAMP 客户端不支持手动刷新额度")
 	}
 	now := k.Now()
@@ -257,21 +265,25 @@ func (k *Keys) runQuotaRefresh(client interface {
 			}
 		}
 	}
-	if k.Relay.Active() && selected["codex"] {
-		accounts, e := k.Relay.Accounts(ctx)
-		if e != nil {
-			k.finishQuotaRefresh(0, 1, "读取 CPR 账号失败")
+	if selected["cpr"] {
+		accounts, err := k.Relay.Accounts(ctx)
+		if err != nil {
+			k.finishQuotaRefresh(agySucceeded, agyAttempts-agySucceeded+1, "无法读取 CPR 账号，请稍后再试")
 			return
 		}
+		seen := map[string]bool{}
+		attempts, succeeded := agyAttempts, agySucceeded
 		for _, a := range accounts {
-			if a.Enabled {
-				agyAttempts++
-				if k.Relay.AccountAction(ctx, a.ID, "refresh") == nil {
-					agySucceeded++
-				}
+			if !a.Enabled || a.ID == "" || seen[a.ID] {
+				continue
+			}
+			seen[a.ID] = true
+			attempts++
+			if ctx.Err() == nil && k.Relay.AccountAction(ctx, a.ID, "refresh") == nil {
+				succeeded++
 			}
 		}
-		k.finishQuotaRefresh(agySucceeded, agyAttempts-agySucceeded, fmt.Sprintf("已刷新 %d 个账号，%d 个失败", agySucceeded, agyAttempts-agySucceeded))
+		k.finishAccountRefresh(succeeded, attempts-succeeded)
 		return
 	}
 	var files []cpamp.AuthFile
@@ -334,7 +346,15 @@ func (k *Keys) runQuotaRefresh(client interface {
 		}
 	}
 	failed := len(eligible) + agyAttempts + readFailed - succeeded
+	k.finishAccountRefresh(succeeded, failed)
+}
+
+func (k *Keys) finishAccountRefresh(succeeded, failed int) {
 	k.invalidateQuota()
+	if failed+succeeded == 0 {
+		k.finishQuotaRefresh(0, 0, "没有可刷新的上游账号")
+		return
+	}
 	message := fmt.Sprintf("已刷新 %d 个账号", succeeded)
 	if failed > 0 {
 		message = fmt.Sprintf("已刷新 %d 个账号，%d 个失败", succeeded, failed)
@@ -501,9 +521,15 @@ func (k *Keys) Issue(ctx context.Context, user domain.User) (string, domain.APIK
 	var added string
 	if k.Relay != nil {
 		added, err = k.Relay.Register(ctx, secret, alias)
+		if err == nil {
+			err = k.Store.BindRelayKey(ctx, added, hash)
+		}
 		if err != nil {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
+			if added != "" {
+				_ = k.Relay.Delete(cleanup, added)
+			}
 			_ = k.CPAMP.RemoveAPIKey(cleanup, secret)
 			_ = k.CPAMP.DeleteAlias(cleanup, hash)
 			return "", domain.APIKey{}, err
@@ -537,7 +563,12 @@ func (k *Keys) Revoke(ctx context.Context, user domain.User) (bool, error) {
 	raw, err := k.rawKeyByHash(ctx, active.Hash)
 	if err != nil {
 		if errors.Is(err, errKeyMissing) {
-			_ = k.Store.SetKeyStatus(ctx, active.Hash, "external_revoked")
+			if e := k.removeRelayDigest(ctx, active.Hash); e != nil {
+				return true, e
+			}
+			if e := k.Store.SetKeyStatus(ctx, active.Hash, "external_revoked"); e != nil {
+				return true, e
+			}
 			_ = k.CPAMP.DeleteAlias(ctx, active.Hash)
 			_ = k.Store.DeleteModelTestResults(ctx, user.ID)
 			return false, nil
@@ -621,7 +652,15 @@ func (k *Keys) TestKey(ctx context.Context, userID string) ([]cpamp.Model, error
 // ModelTestResult reports only non-sensitive information about one real,
 // minimal model request. Models is returned so the UI can keep its selector
 // visible after the request.
+func (k *Keys) BackendLabel() string {
+	if k.Relay.Active() {
+		return "CPR"
+	}
+	return "CPA"
+}
+
 type ModelTestResult struct {
+	Backend string
 	Model   string
 	Latency time.Duration
 }
@@ -631,7 +670,7 @@ type ModelTestResult struct {
 // reload the complete model catalog.
 func (k *Keys) TestModel(ctx context.Context, userID, model, cpaBaseURL string) (ModelTestResult, error) {
 	model = strings.TrimSpace(model)
-	result := ModelTestResult{Model: model}
+	result := ModelTestResult{Model: model, Backend: k.BackendLabel()}
 	if model == "" || len(model) > 256 || strings.ContainsAny(model, "\r\n\x00") {
 		return result, errors.New("请选择有效的模型")
 	}
@@ -651,7 +690,7 @@ func (k *Keys) TestModel(ctx context.Context, userID, model, cpaBaseURL string) 
 	}
 	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(cpaBaseURL), "/"))
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
-		return result, errors.New("门户配置的 CPA API 地址无效")
+		return result, errors.New("门户配置的模型 API 地址无效")
 	}
 	base.Path = strings.TrimRight(base.Path, "/") + "/v1/chat/completions"
 	base.RawQuery, base.Fragment = "", ""
@@ -671,6 +710,7 @@ func (k *Keys) TestModel(ctx context.Context, userID, model, cpaBaseURL string) 
 	}
 	_, agyModel := agySettings.Resolve(model)
 	if strings.HasPrefix(model, agy.Prefix) || agyModel {
+		result.Backend = "AGY"
 		base.Path = strings.TrimSuffix(base.Path, "/v1/chat/completions") + "/v1/responses"
 		requestBody = map[string]any{"model": model, "input": "Reply with OK.", "stream": false}
 	}
@@ -694,7 +734,7 @@ func (k *Keys) TestModel(ctx context.Context, userID, model, cpaBaseURL string) 
 	resp, err := client.Do(req)
 	result.Latency = time.Since(started)
 	if err != nil {
-		return result, errors.New("无法连接 CPA 模型接口")
+		return result, errors.New("无法连接当前模型接口")
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
@@ -703,7 +743,7 @@ func (k *Keys) TestModel(ctx context.Context, userID, model, cpaBaseURL string) 
 		case http.StatusUnauthorized, http.StatusForbidden:
 			return result, errors.New("模型请求未通过鉴权")
 		case http.StatusNotFound:
-			return result, errors.New("CPA 未找到该模型或模型接口")
+			return result, errors.New("当前上游未找到该模型或模型接口")
 		case http.StatusTooManyRequests:
 			return result, errors.New("模型已连接，但当前额度不足或触发限流")
 		default:
@@ -812,6 +852,9 @@ func (k *Keys) usage(ctx context.Context, userID string, from, to time.Time, eve
 			return cpamp.AnalyticsResponse{}, err
 		}
 		req.FromMS, req.ToMS = value.WindowFromMS, value.WindowToMS
+		if value.PortalOnly {
+			return k.annotateRequestFailures(fetchCtx, value)
+		}
 		value = usageStatusFromTimeline(value)
 		if !overview {
 			value = k.actualModelUsage(fetchCtx, req, value, 100, refresh)
@@ -916,6 +959,9 @@ func (k *Keys) globalUsage(ctx context.Context, from, to time.Time, events int, 
 			return cpamp.AnalyticsResponse{}, err
 		}
 		req.FromMS, req.ToMS = value.WindowFromMS, value.WindowToMS
+		if value.PortalOnly {
+			return k.annotateRequestFailures(fetchCtx, value)
+		}
 		value = usageStatusFromTimeline(value)
 		value = k.actualModelUsage(fetchCtx, req, value, 100, refresh)
 		value = k.withUsageTimings(fetchCtx, cacheKey, "", req, value, refresh)
@@ -956,7 +1002,7 @@ func (k *Keys) globalRequests(ctx context.Context, limit int, refresh bool) (cpa
 			FromMS: from.UnixMilli(), ToMS: now.UnixMilli(), NowMS: now.UnixMilli(), TimeZone: "Asia/Shanghai",
 			Include: cpamp.AnalyticsInclude{EventsPage: &cpamp.EventsPage{Limit: limit}},
 		}
-		value, err := k.queryUsageAnalytics(fetchCtx, req, refresh)
+		value, err := k.displayUsage(fetchCtx, req, refresh)
 		if err != nil {
 			return cpamp.AnalyticsResponse{}, err
 		}
@@ -981,6 +1027,11 @@ func (k *Keys) globalRequests(ctx context.Context, limit int, refresh bool) (cpa
 // APIKeyUsage returns one aggregate row per requested portal key. It is used
 // by paginated administrator lists so one CPAMP query can populate every row.
 func (k *Keys) APIKeyUsage(ctx context.Context, hashes []string, from, to time.Time) ([]cpamp.APIKeyUsageStat, error) {
+	rows, _, err := k.APIKeyUsageWithCoverage(ctx, hashes, from, to)
+	return rows, err
+}
+
+func (k *Keys) APIKeyUsageWithCoverage(ctx context.Context, hashes []string, from, to time.Time) ([]cpamp.APIKeyUsageStat, bool, error) {
 	unique := make(map[string]struct{}, len(hashes))
 	normalized := make([]string, 0, len(hashes))
 	for _, hash := range hashes {
@@ -995,19 +1046,19 @@ func (k *Keys) APIKeyUsage(ctx context.Context, hashes []string, from, to time.T
 		normalized = append(normalized, hash)
 	}
 	if len(normalized) == 0 {
-		return []cpamp.APIKeyUsageStat{}, nil
+		return []cpamp.APIKeyUsageStat{}, false, nil
 	}
 	sort.Strings(normalized)
 	req := cpamp.AnalyticsRequest{FromMS: from.UnixMilli(), ToMS: to.UnixMilli(), NowMS: k.Now().UnixMilli(), TimeZone: "Asia/Shanghai", Filters: cpamp.AnalyticsFilters{APIKeyHashes: normalized}, Include: cpamp.AnalyticsInclude{APIKeyStats: true, Granularity: usageGranularity(from, to)}}
 	value, err := k.loadAnalytics(ctx, "key-usage:"+k.actualModelScopeKey(req), false, func(ctx context.Context) (cpamp.AnalyticsResponse, error) {
 		return k.apiKeyUsage(ctx, req, normalized, unique)
 	})
-	return append([]cpamp.APIKeyUsageStat(nil), value.APIKeyStats...), err
+	return append([]cpamp.APIKeyUsageStat(nil), value.APIKeyStats...), value.PortalOnly, err
 }
 
 func (k *Keys) apiKeyUsage(ctx context.Context, req cpamp.AnalyticsRequest, normalized []string, unique map[string]struct{}) (cpamp.AnalyticsResponse, error) {
-	value, err := k.queryUsageAnalytics(ctx, req, false)
-	if err != nil {
+	value, err := k.displayUsage(ctx, req, false)
+	if err != nil || value.PortalOnly {
 		return value, err
 	}
 	if k.Store != nil {
@@ -1950,6 +2001,12 @@ func (k *Keys) UpstreamQuota(ctx context.Context) (UpstreamQuotaPool, error) {
 	if len(items) == 0 {
 		return pool, errors.New("无法从 CPAMP 获取当前额度")
 	}
+	pool = summarizeQuota(pool, items, seen, now)
+	k.putQuota(pool)
+	return pool, nil
+}
+
+func summarizeQuota(pool UpstreamQuotaPool, items []directQuotaItem, seen map[string]struct{}, now time.Time) UpstreamQuotaPool {
 	type quotaAccumulator struct {
 		group          UpstreamQuotaGroup
 		remainingTotal float64
@@ -1965,7 +2022,7 @@ func (k *Keys) UpstreamQuota(ctx context.Context) (UpstreamQuotaPool, error) {
 			continue
 		}
 		knownAccounts[item.RowKey] = struct{}{}
-		accountUsable := true
+		accountUsable := !item.Unavailable
 		for _, selected := range windows {
 			if quotaRemaining(selected.Window) <= 0 {
 				accountUsable = false
@@ -1987,7 +2044,7 @@ func (k *Keys) UpstreamQuota(ctx context.Context) (UpstreamQuotaPool, error) {
 			remaining := quotaWindowEffectiveRemaining(period, window, windows)
 			acc.group.KnownAccounts++
 			acc.remainingTotal += remaining
-			if remaining > 0 {
+			if remaining > 0 && !item.Unavailable {
 				acc.group.AvailableAccounts++
 			}
 			if reset := quotaWindowEffectiveReset(period, window, windows, now); !reset.IsZero() {
@@ -2021,8 +2078,7 @@ func (k *Keys) UpstreamQuota(ctx context.Context) (UpstreamQuotaPool, error) {
 	if pool.UnknownCount < 0 {
 		pool.UnknownCount = 0
 	}
-	k.putQuota(pool)
-	return pool, nil
+	return pool
 }
 
 func quotaWindowEffectiveRemaining(period string, window cpamp.CodexQuotaWindow, windows []quotaWindowSelection) float64 {
@@ -2226,8 +2282,9 @@ func (k *Keys) Models(ctx context.Context) ([]cpamp.Model, error) {
 
 // ReconcileStatus records the last completed check, including background checks.
 type ReconcileStatus struct {
-	CheckedAt time.Time
-	Retrying  bool
+	Difference string
+	CheckedAt  time.Time
+	Retrying   bool
 }
 
 func (k *Keys) LastReconcileStatus() ReconcileStatus {
@@ -2239,9 +2296,10 @@ func (k *Keys) LastReconcileStatus() ReconcileStatus {
 func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 	k.reconcileMu.Lock()
 	defer k.reconcileMu.Unlock()
+	var difference string
 	defer func() {
 		k.reconcileStatusMu.Lock()
-		k.reconcileStatus = ReconcileStatus{CheckedAt: k.Now().UTC(), Retrying: resultErr != nil}
+		k.reconcileStatus = ReconcileStatus{CheckedAt: k.Now().UTC(), Retrying: resultErr != nil, Difference: difference}
 		k.reconcileStatusMu.Unlock()
 	}()
 	k.routeMu.Lock()
@@ -2275,9 +2333,13 @@ func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 		activeByHash[v.Hash] = v
 		activeHashes = append(activeHashes, v.Hash)
 	}
-	if k.Relay != nil && len(activeHashes) > 0 {
+	if k.Relay != nil {
 		// Verify both inventories without re-enabling or recreating externally revoked keys.
 		relayErr := k.checkRelayKeys(ctx, false, false)
+		var drift *relayKeyDrift
+		if errors.As(relayErr, &drift) {
+			difference = drift.Error()
+		}
 		defer func() {
 			if resultErr == nil {
 				resultErr = relayErr
@@ -2317,7 +2379,7 @@ func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 	if err != nil {
 		return fmt.Errorf("sync API key last used time: %w", err)
 	}
-	for _, stat := range usage.APIKeyStats {
+	for _, stat := range withAGYUsage(usage).APIKeyStats {
 		key, ok := activeByHash[strings.ToLower(strings.TrimSpace(stat.APIKeyHash))]
 		if !ok || stat.LastSeenMS <= 0 {
 			continue

@@ -8,13 +8,13 @@ import (
 )
 
 type AGYUsage struct {
-	RelayPath                            string
+	RelayPath, RelayID                   string
 	Model, Requested, Effort, ResponseID string
 	Usage                                agy.Usage
 }
 
 func (s *Store) migrateAGY(ctx context.Context) error {
-	_, e := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS relay_paths(timing_id TEXT PRIMARY KEY, endpoint TEXT NOT NULL);
+	_, e := s.db.ExecContext(ctx, relayUsageSchema+`CREATE TABLE IF NOT EXISTS relay_paths(timing_id TEXT PRIMARY KEY, endpoint TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS agy_requests (
  id INTEGER PRIMARY KEY AUTOINCREMENT,timing_id TEXT NOT NULL UNIQUE,user_id TEXT NOT NULL,key_hash TEXT NOT NULL,
  started_ms INTEGER NOT NULL,ended_ms INTEGER NOT NULL,model TEXT NOT NULL,requested_model TEXT NOT NULL,effort TEXT NOT NULL,
@@ -38,8 +38,8 @@ func saveAGYUsage(ctx context.Context, tx *sql.Tx, row GatewayRequestTiming) err
 	u := v.Usage
 	failed := !row.Completed || row.StatusCode >= 400 || row.FailureReason != ""
 	status := row.StatusCode
-	if status == 0 {
-		status = 502
+	if !row.Completed && row.FailureReason == "" && status < 400 {
+		row.FailureReason = "connection_interrupted"
 	}
 	// A replay is still an HTTP attempt, but re-delivering the same response
 	// must not count its model tokens twice. This indexed check is in the same
@@ -76,7 +76,16 @@ func saveAGYUsage(ctx context.Context, tx *sql.Tx, row GatewayRequestTiming) err
 		unknown = 1
 	}
 	_, e = tx.ExecContext(ctx, `INSERT INTO agy_usage_minutes(minute_ms,key_hash,model,calls,success,failures,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,unknown_usage,total_duration_ms,last_seen_ms) VALUES(?,?,?,1,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(minute_ms,key_hash,model) DO UPDATE SET calls=calls+1,success=success+excluded.success,failures=failures+excluded.failures,input_tokens=input_tokens+excluded.input_tokens,output_tokens=output_tokens+excluded.output_tokens,cached_tokens=cached_tokens+excluded.cached_tokens,reasoning_tokens=reasoning_tokens+excluded.reasoning_tokens,total_tokens=total_tokens+excluded.total_tokens,unknown_usage=unknown_usage+excluded.unknown_usage,total_duration_ms=total_duration_ms+excluded.total_duration_ms,last_seen_ms=MAX(last_seen_ms,excluded.last_seen_ms)`, row.StartedAt.UnixMilli()/60000*60000, row.APIKeyHash, v.Model, success, failure, u.Input, u.Output, u.Cache, u.Reasoning, u.Total, unknown, row.TotalMS, row.StartedAt.UnixMilli())
-	return e
+	if e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, `UPDATE api_keys SET last_seen_at_ms=? WHERE key_hash=? AND COALESCE(last_seen_at_ms,0)<?`, row.StartedAt.UnixMilli(), row.APIKeyHash, row.StartedAt.UnixMilli()); e != nil {
+		return e
+	}
+	if v.RelayPath != "" {
+		return linkRelayTiming(ctx, tx, row)
+	}
+	return nil
 }
 
 type AGYAggregate struct {
@@ -113,6 +122,15 @@ func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []stri
 	q += ` UNION ALL SELECT at_ms/60000*60000,key_hash,model,0,0,0,SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),SUM(1-usage_known),0,MAX(at_ms) FROM agy_summary_usage WHERE at_ms>=? AND at_ms<?` + filter + ` GROUP BY 1,key_hash,model`
 	args = append(args, from, to)
 	args = append(args, filterArgs...)
+	// Native-only requests count once. An unpaired receipt for which the
+	// gateway already counted a transport attempt contributes tokens only.
+	q += ` UNION ALL SELECT started_ms/60000*60000,key_hash,model,
+ SUM(origin='native'),SUM(origin='native' AND outcome='succeeded'),SUM(origin='native' AND outcome<>'succeeded'),
+ SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),
+ SUM(origin='native' AND NOT usage_known),SUM(CASE WHEN origin='native' THEN duration_ms ELSE 0 END),MAX(started_ms)
+ FROM relay_receipts WHERE origin IN ('native','supplement') AND started_ms>=? AND started_ms<?` + filter + ` GROUP BY 1,key_hash,model`
+	args = append(args, from, to)
+	args = append(args, filterArgs...)
 	rows, e := s.db.QueryContext(ctx, q, args...)
 	if e != nil {
 		return nil, e
@@ -130,10 +148,12 @@ func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []stri
 }
 
 type AGYRequestRow struct {
+	UserAgent, NativeOutcome                                          string
+	NativeOnly                                                        bool
 	RelayPath                                                         string
 	ID, At, Duration                                                  int64
 	TimingID, User, Key, Model, Requested, Effort, ResponseID, Reason string
-	Status                                                            int
+	Status, UpstreamStatus                                            int
 	Failed                                                            bool
 	Usage                                                             agy.Usage
 }
@@ -152,11 +172,22 @@ func (s *Store) AGYRequestPage(ctx context.Context, from, to int64, hashes []str
 		args = append(args, string(b))
 	}
 	var total int64
-	if e := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agy_requests`+where, args...).Scan(&total); e != nil {
+	all := append(append([]any{}, args...), args...)
+	if e := s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM agy_requests`+where+`)+(SELECT COUNT(*) FROM relay_receipts`+where+` AND origin='native')`, all...).Scan(&total); e != nil {
 		return nil, 0, e
 	}
-	args = append(args, min(max(limit, 1), 5000))
-	rows, e := s.db.QueryContext(ctx, `SELECT id,timing_id,user_id,key_hash,started_ms,model,requested_model,effort,response_id,status,failed,reason,duration_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,usage_known,COALESCE((SELECT endpoint FROM relay_paths p WHERE p.timing_id=agy_requests.timing_id),'') FROM agy_requests`+where+` ORDER BY started_ms DESC,id DESC LIMIT ?`, args...)
+	args = append(all, min(max(limit, 1), 5000))
+	rows, e := s.db.QueryContext(ctx, `SELECT * FROM (
+ SELECT id,timing_id,user_id,key_hash,started_ms,model,requested_model,effort,response_id,status,failed,reason,duration_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,usage_known,
+ COALESCE((SELECT endpoint FROM relay_paths p WHERE p.timing_id=agy_requests.timing_id),''),
+ COALESCE((SELECT user_agent FROM relay_receipts n WHERE n.timing_id=agy_requests.timing_id),''),
+ COALESCE((SELECT outcome FROM relay_receipts n WHERE n.timing_id=agy_requests.timing_id),''),0,
+ COALESCE((SELECT upstream_status FROM relay_receipts n WHERE n.timing_id=agy_requests.timing_id),0)
+ FROM agy_requests`+where+`
+ UNION ALL SELECT rowid,'native:'||request_id,COALESCE((SELECT user_id FROM api_keys WHERE key_hash=n.key_hash),''),key_hash,started_ms,model,requested_model,effort,response_id,status,outcome<>'succeeded',
+ '',
+ duration_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,usage_known,endpoint,user_agent,outcome,1,upstream_status
+ FROM relay_receipts n`+where+` AND origin='native') ORDER BY started_ms DESC,id DESC LIMIT ?`, args...)
 	if e != nil {
 		return nil, 0, e
 	}
@@ -164,7 +195,7 @@ func (s *Store) AGYRequestPage(ctx context.Context, from, to int64, hashes []str
 	var out []AGYRequestRow
 	for rows.Next() {
 		var v AGYRequestRow
-		if e = rows.Scan(&v.ID, &v.TimingID, &v.User, &v.Key, &v.At, &v.Model, &v.Requested, &v.Effort, &v.ResponseID, &v.Status, &v.Failed, &v.Reason, &v.Duration, &v.Usage.Input, &v.Usage.Output, &v.Usage.Cache, &v.Usage.Reasoning, &v.Usage.Total, &v.Usage.Known, &v.RelayPath); e != nil {
+		if e = rows.Scan(&v.ID, &v.TimingID, &v.User, &v.Key, &v.At, &v.Model, &v.Requested, &v.Effort, &v.ResponseID, &v.Status, &v.Failed, &v.Reason, &v.Duration, &v.Usage.Input, &v.Usage.Output, &v.Usage.Cache, &v.Usage.Reasoning, &v.Usage.Total, &v.Usage.Known, &v.RelayPath, &v.UserAgent, &v.NativeOutcome, &v.NativeOnly, &v.UpstreamStatus); e != nil {
 			return nil, 0, e
 		}
 		out = append(out, v)

@@ -235,7 +235,9 @@ func TestResourceAdminAccessSaveAndTotalBudgets(t *testing.T) {
 	// External host metrics drive CPU, memory protection, availability and history together.
 	s.Cfg.HostMetricsPath = "/data/esxi-metrics.json"
 	host := m
-	host.At, host.CPUPercent, host.HostTotalMiB = time.Now(), 12.2, 24420
+	// The controller discards equal timestamps. Consecutive time.Now calls
+	// can share a tick on Windows, even with a local HTTP request in between.
+	host.At, host.CPUPercent, host.HostTotalMiB = m.At.Add(time.Millisecond), 12.2, 24420
 	hostUsed := 14000.0
 	host.HostUsedMiB = &hostUsed
 	s.Resources.UpdateMetrics(host, host.At)
@@ -254,7 +256,7 @@ func TestResourceAdminAccessSaveAndTotalBudgets(t *testing.T) {
 	limited.MemoryMB = 768
 	s.Resources.SetPolicy(limited)
 	hot := m
-	hot.At, hot.AvailableMiB = time.Now(), 100
+	hot.At, hot.AvailableMiB = host.At.Add(time.Millisecond), 100
 	hotUsed := 800.0
 	hot.SuiteUsedMiB = &hotUsed
 	s.Resources.UpdateMetrics(hot, hot.At)
