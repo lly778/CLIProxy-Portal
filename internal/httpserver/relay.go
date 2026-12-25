@@ -3,7 +3,6 @@ package httpserver
 import (
 	"cliproxy-portal/internal/webui"
 	"context"
-	"encoding/json"
 	"math"
 	"net/http"
 	"net/url"
@@ -80,17 +79,6 @@ func (s *Server) loadRelay(r *http.Request, v *webui.AdminUpstreamsView) {
 				p.Enabled++
 			}
 		}
-	}
-	cfg, e := remote.Settings(ctx)
-	if e != nil {
-		p.Error += " 无法读取 CPR 配置。" + e.Error()
-		return
-	}
-	p.Revision = cfg.Revision
-	p.Profiles = map[string]string{}
-	for name, profile := range cfg.Profiles {
-		b, _ := json.MarshalIndent(profile, "", "  ")
-		p.Profiles[name] = string(b)
 	}
 }
 

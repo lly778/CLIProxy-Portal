@@ -188,19 +188,6 @@
       </form>
     </article>
   {{end}}
-  <p class="muted small">领取和撤销 Key 同时作用于 CPA 与 CPR。{{if .Active}}模型启停、别名和思考强度上限在下方「配置模型与预设」中设置。{{end}}</p>
-  {{if .Profiles}}
-  <details class="section-gap">
-    <summary>CPR 提供商请求配置</summary>
-    {{range $provider,$content := .Profiles}}
-    <form method="post" action="/admin/relay" class="section-gap">
-      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="revision" value="{{$.Relay.Revision}}"><input type="hidden" name="provider" value="{{$provider}}">
-      <label>{{$provider}} 请求配置<textarea name="content" rows="8" spellcheck="false" required>{{$content}}</textarea></label>
-      <button class="button secondary" name="action" value="settings">保存 {{$provider}} 配置</button>
-    </form>
-    {{end}}
-  </details>
-  {{end}}
 {{end}}
 </section>
 {{end}}
