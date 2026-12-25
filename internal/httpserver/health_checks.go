@@ -40,7 +40,9 @@ func (s *Server) keyReconcileHealthView() webui.HealthCheckView {
 	} else {
 		v.Status, v.StatusLabel = "healthy", "正常"
 		v.Metric, v.Message = "对账正常", "门户与上游 Key 状态已同步"
-		if s.Keys.Relay != nil {
+		if status.SingleBackend != "" {
+			v.Message = "门户已核对 " + status.SingleBackend + " 的有效 Key"
+		} else if s.Keys.Relay != nil {
 			v.Message = "门户已核对 CPA 和 CPR 的有效 Key"
 		}
 	}
@@ -141,7 +143,7 @@ func cpampDatabaseSize(raw json.RawMessage) (int64, error) {
 	return total, nil
 }
 
-func (s *Server) cpampDatabaseHealthView(ctx context.Context) webui.HealthCheckView {
+func (s *Server) cpampDatabaseHealthView(ctx context.Context, metrics hostLogMetrics) webui.HealthCheckView {
 	start := time.Now()
 	status, statusErr := s.Keys.CPAMP.Status(ctx)
 	v := healthView("CPAMP SQLite", statusErr, time.Since(start), s)
@@ -151,6 +153,14 @@ func (s *Server) cpampDatabaseHealthView(ctx context.Context) webui.HealthCheckV
 			v.Status, v.StatusLabel = "warning", "需关注"
 			v.Message = "管理服务可达，SQLite 占用暂不可读取"
 			v.Latency = time.Since(start).Round(time.Millisecond).String()
+		} else if s.Keys.Relay.Active() && metrics.CPAMPHealth == "stopped" {
+			v.Status, v.StatusLabel = "stopped", "已停用"
+			v.Message = "CPAMP 已停用，未获取数据库占用"
+			v.CheckedAt = s.formatTime(metrics.GeneratedAt)
+			if n := metrics.CPAMPBytes; n != nil && *n >= 0 {
+				v.StorageBytes, v.StorageSizeKnown, v.Metric = *n, true, fileSizeLabel(*n)
+				v.Message = "数据库文件占用 · 含主文件、WAL 和 SHM"
+			}
 		}
 		return v
 	}

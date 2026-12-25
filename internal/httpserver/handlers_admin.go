@@ -326,7 +326,7 @@ func (s *Server) adminUsers(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	stats, partial, usageErr := s.Keys.APIKeyUsageWithCoverage(r.Context(), hashes, now.AddDate(0, 0, -7), now)
 	if partial {
-		v.Notice = service.LocalUsageNotice
+		v.Notice = s.Keys.LocalUsageNotice()
 	}
 	if usageErr != nil {
 		usageLoaded = false
@@ -1126,10 +1126,11 @@ func (s *Server) adminSystem(w http.ResponseWriter, r *http.Request) {
 		v.Flash = &webui.FlashView{Kind: "danger", Message: msg}
 	}
 	v.Backup = s.backupView()
+	metrics := s.hostMetrics()
 	var next systemCheckSnapshot
 	if scope != "health" {
-		next.storage = append(next.storage, s.databaseHealthView(r.Context()), s.cpampDatabaseHealthView(r.Context()), s.captureHealthView())
-		next.storage = append(next.storage, s.hostLogHealthViews()...)
+		next.storage = append(next.storage, s.databaseHealthView(r.Context()), s.cpampDatabaseHealthView(r.Context(), metrics), s.captureHealthView())
+		next.storage = append(next.storage, s.hostLogHealthViews(metrics)...)
 		next.storageReady = true
 	}
 	if scope != "storage" {
@@ -1139,14 +1140,17 @@ func (s *Server) adminSystem(w http.ResponseWriter, r *http.Request) {
 		next.healthReady = true
 	}
 	if v.CPRConfigured {
-		if scope == "health" {
+		stopped := !s.Keys.Relay.Active() && metrics.CPRHealth["app"] == "stopped"
+		if scope == "health" && !stopped {
 			c, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 			_ = s.Keys.SyncRelayUsage(c)
 			cancel()
 		}
 		report := s.Keys.RelaySyncStatus()
 		x := report.Summary
-		v.CPRUsage = "正在读取 CPR 原生记录"
+		if !stopped {
+			v.CPRUsage = "正在读取 CPR 原生记录"
+		}
 		if !report.CheckedAt.IsZero() {
 			v.CPRUsage = fmt.Sprintf("近 24 小时与门户匹配 %d 条，另有 %d 条仅见于 CPR。", x.Gateway, x.Native)
 			if x.Interrupted > 0 {
@@ -1164,10 +1168,10 @@ func (s *Server) adminSystem(w http.ResponseWriter, r *http.Request) {
 			if report.Pending {
 				v.CPRUsage += "尚有记录等待核对。"
 			}
-			if report.Failed {
+			if report.Failed && !stopped {
 				v.CPRUsage += "本次同步未完成，后台将自动重试。"
 			}
-			v.CPRWarning = report.Failed || report.Pending || x.Review > 0 || x.Unassigned > 0
+			v.CPRWarning = (report.Failed && !stopped) || report.Pending || x.Review > 0 || x.Unassigned > 0
 			v.CPRUsage += " 检查时间 " + s.formatTime(report.CheckedAt)
 		}
 	}

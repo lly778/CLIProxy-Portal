@@ -30,7 +30,7 @@ func TestAGYUsageLogsAndRollupsShareCountsWithoutDoublingCache(t *testing.T) {
 	req := cpamp.AnalyticsRequest{FromMS: now.UnixMilli(), ToMS: now.Add(time.Minute).UnixMilli()}
 	req.Include.Summary = true
 	req.Include.EventsPage = &cpamp.EventsPage{Limit: 100}
-	got, err := k.readAGYUsage(t.Context(), req)
+	got, err := k.readPortalUsage(t.Context(), req, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestUsageNoticeCountsOnlySuccessfulGatewayCallsWithoutTokens(t *testing.T) 
 			req := cpamp.AnalyticsRequest{FromMS: base.Add(margin).UnixMilli(), ToMS: base.Add(time.Minute - margin).UnixMilli()}
 			req.Filters.APIKeyHashes = []string{"key"}
 			req.Include.Summary = true
-			got, err := k.readAGYUsage(ctx, req)
+			got, err := k.readPortalUsage(ctx, req, false)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -14,6 +14,8 @@ import (
 const hostLogMetricsMaxAge = 5 * time.Minute
 
 type hostLogMetrics struct {
+	CPAMPHealth      string            `json:"cpamp_health"`
+	CPAMPBytes       *int64            `json:"cpamp_bytes"`
 	CPRHealth        map[string]string `json:"cpr_health"`
 	CPRBytes         map[string]*int64 `json:"cpr_bytes"`
 	GeneratedAt      time.Time         `json:"generated_at"`
@@ -53,16 +55,21 @@ func readHostLogMetrics(path string, now time.Time) (hostLogMetrics, error) {
 	return metrics, nil
 }
 
-func (s *Server) hostLogHealthViews() []webui.HealthCheckView {
+func (s *Server) hostMetrics() hostLogMetrics {
+	// Missing or stale samples must never identify a container as stopped.
+	metrics, _ := readHostLogMetrics(s.Cfg.HostLogMetricsPath, time.Now())
+	return metrics
+}
+
+func (s *Server) hostLogHealthViews(metrics hostLogMetrics) []webui.HealthCheckView {
 	now := time.Now()
-	metrics, err := readHostLogMetrics(s.Cfg.HostLogMetricsPath, now)
 	newView := func(component string) webui.HealthCheckView {
 		return webui.HealthCheckView{Component: component, Status: "warning", StatusLabel: "待采集", Metric: "—", Message: "宿主机占用数据暂不可用", CheckedAt: s.formatTime(now)}
 	}
 	main, responses, docker := newView("CPA 主日志"), newView("CPA 请求/响应日志"), newView("容器运行日志")
 	views := []webui.HealthCheckView{main, responses, docker}
 	agyConfigured := s.Keys != nil && s.Keys.AGY != nil
-	if err != nil {
+	if metrics.GeneratedAt.IsZero() {
 		if agyConfigured {
 			views = append(views, newView("AGY 数据"))
 		}
@@ -161,6 +168,12 @@ func (s *Server) appendCPRStorage(views []webui.HealthCheckView, metrics hostLog
 			switch metrics.CPRHealth[[]string{"postgres", "redis", "app"}[i]] {
 			case "healthy":
 				v.Message += " · 容器健康检查通过"
+			case "stopped":
+				v.Status, v.StatusLabel = "stopped", "已停用"
+				if s.Keys.Relay.Active() {
+					v.Status, v.StatusLabel = "error", "异常"
+				}
+				v.Message += " · 容器已停止"
 			case "unhealthy":
 				v.Status, v.StatusLabel = "error", "异常"
 				v.Message += " · 容器健康检查失败"

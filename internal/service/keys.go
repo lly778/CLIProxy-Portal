@@ -2312,9 +2312,10 @@ func (k *Keys) Models(ctx context.Context) ([]cpamp.Model, error) {
 
 // ReconcileStatus records the last completed check, including background checks.
 type ReconcileStatus struct {
-	Difference string
-	CheckedAt  time.Time
-	Retrying   bool
+	Difference    string
+	SingleBackend string
+	CheckedAt     time.Time
+	Retrying      bool
 }
 
 func (k *Keys) LastReconcileStatus() ReconcileStatus {
@@ -2326,10 +2327,15 @@ func (k *Keys) LastReconcileStatus() ReconcileStatus {
 func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 	k.reconcileMu.Lock()
 	defer k.reconcileMu.Unlock()
-	var difference string
+	var status ReconcileStatus
 	defer func() {
+		status.CheckedAt, status.Retrying = k.Now().UTC(), resultErr != nil
+		var drift *relayKeyDrift
+		if status.Difference == "" && errors.As(resultErr, &drift) {
+			status.Difference = drift.Error()
+		}
 		k.reconcileStatusMu.Lock()
-		k.reconcileStatus = ReconcileStatus{CheckedAt: k.Now().UTC(), Retrying: resultErr != nil, Difference: difference}
+		k.reconcileStatus = status
 		k.reconcileStatusMu.Unlock()
 	}()
 	k.routeMu.Lock()
@@ -2345,7 +2351,7 @@ func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 	}
 	waitingCPA := make(map[string]bool)
 	if len(pending) > 0 {
-		difference = fmt.Sprintf("有 %d 条 Key 变更待手动同步", len(pending))
+		status.Difference = fmt.Sprintf("有 %d 条 Key 变更待手动同步", len(pending))
 		for _, key := range pending {
 			if key.Target == "cpa" {
 				waitingCPA[key.Hash] = true
@@ -2356,18 +2362,17 @@ func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	if backends.pending != "" {
-		if (backends.pending == "cpr") == k.Relay.Active() {
-			return errors.New("当前后端的 Key 无法读取")
-		}
-		if difference == "" {
-			difference = strings.ToUpper(backends.pending) + " 暂不可用，仅核对当前后端"
-		}
+	if backends.pending != "" && (backends.pending == "cpr") == k.Relay.Active() {
+		return errors.New("当前后端的 Key 无法读取")
 	}
 	if !backends.cpa {
+		status.SingleBackend = "CPR"
 		// CPR supplies its own last-seen times. Missing CPA data must never
 		// be interpreted as an upstream revocation.
 		return k.verifyRelayInventory(ctx, backends, false, false)
+	}
+	if !backends.cpr {
+		status.SingleBackend = "CPA"
 	}
 	active, err := k.Store.ActiveKeys(ctx)
 	if err != nil {
@@ -2388,10 +2393,6 @@ func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 	if backends.cpr {
 		// Verify both inventories without re-enabling or recreating externally revoked keys.
 		relayErr := k.verifyRelayInventory(ctx, backends, false, false)
-		var drift *relayKeyDrift
-		if difference == "" && errors.As(relayErr, &drift) {
-			difference = drift.Error()
-		}
 		defer func() {
 			if resultErr == nil {
 				resultErr = relayErr

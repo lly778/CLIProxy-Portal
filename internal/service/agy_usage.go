@@ -12,7 +12,7 @@ import (
 
 // Native usage is carried alongside CPA's raw source until its reconciliation
 // has finished. Mixing it earlier would invalidate CPA's incremental cursors.
-func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*cpamp.AnalyticsResponse, error) {
+func (k *Keys) readPortalUsage(ctx context.Context, req cpamp.AnalyticsRequest, portalOnly bool) (*cpamp.AnalyticsResponse, error) {
 	if k.Store == nil {
 		return nil, nil
 	}
@@ -24,7 +24,7 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 	if len(f.Accounts)+len(f.CredentialIDs)+len(f.AuthFiles)+len(f.AuthIndices)+len(f.SourceHashes)+len(f.ProjectIDs)+len(f.HeaderErrorKinds)+len(f.HeaderErrorCodes)+len(f.HeaderQuotaPlans)+len(f.HeaderTraceIDs)+len(f.RequestTypes) > 0 || req.SearchQuery != "" || req.SearchAPIKeyHash != "" || f.MinLatencyMS > 0 || f.CacheStatus != "" || f.FailedOnly || f.IncludeFailed != nil {
 		return nil, nil
 	}
-	value := &cpamp.AnalyticsResponse{Granularity: req.Include.Granularity, GeneratedAtMS: req.NowMS}
+	value := &cpamp.AnalyticsResponse{Granularity: req.Include.Granularity, GeneratedAtMS: req.NowMS, PortalOnly: portalOnly}
 	if req.Include.Summary || req.Include.ModelStats || req.Include.Timeline || req.Include.APIKeyStats {
 		rows, e := k.Store.AGYAggregates(ctx, req.FromMS, req.ToMS, f.APIKeyHashes, f.Models...)
 		if e != nil {
@@ -34,6 +34,12 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 		keys := map[string]cpamp.APIKeyUsageStat{}
 		models := map[string]cpamp.ModelUsageStat{}
 		points := map[int64]cpamp.UsageTimelinePoint{}
+		var timings map[int64]domain.GatewayTimingTotal
+		if portalOnly && req.Include.Timeline {
+			// The full gateway sample set also includes CPA history absent
+			// from this view. Use the same scoped CPR/AGY rows as the chart.
+			timings = make(map[int64]domain.GatewayTimingTotal)
+		}
 		var duration, missingUsage int64
 		loc := k.UsageTimingLocation
 		if loc == nil {
@@ -82,6 +88,9 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 			}
 			if req.Include.Timeline {
 				at := domain.UsageBucketStart(time.UnixMilli(r.At), hours, loc).UnixMilli()
+				if timings != nil && r.Calls > 0 {
+					timings[at] = addTimingTotal(timings[at], domain.GatewayTimingTotal{Samples: r.Calls, TotalMS: r.Duration})
+				}
 				v := points[at]
 				v.BucketMS = at
 				v.Calls += r.Calls
@@ -102,6 +111,9 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 				v.ReasoningTokens = &reasoning
 				points[at] = v
 			}
+		}
+		if timings != nil {
+			value.TimingStats = k.usageTimingStats(req, value.Granularity, timings)
 		}
 		if summary.TotalCalls > 0 {
 			avg := float64(duration) / float64(summary.TotalCalls)

@@ -17,6 +17,7 @@ CONTAINERS = {
     "cpamp": "cpamp-cpa-manager-plus-1",
     "cpa": "cpamp-cli-proxy-api-1",
 }
+CPAMP_DATABASE = "/var/lib/docker/volumes/cpamp_cpa-manager-plus-data/_data/usage.sqlite"
 
 
 def regular_file_size(path):
@@ -40,6 +41,41 @@ def docker_log_size(container):
         return None
     path = result.stdout.strip()
     return regular_file_size(path) if path else None
+
+
+def docker_health(container):
+    """Distinguish a clean stop from a stale probe or a crashed container."""
+    try:
+        probe = subprocess.run(
+            ["docker", "inspect", "--format",
+             "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}} "
+             "{{if .State.Health}}{{.State.Health.Status}}{{end}}", container],
+            capture_output=True, text=True, timeout=4, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    state = probe.stdout.split()
+    if len(state) >= 3 and state[0] == "exited":
+        return "stopped" if state[1:3] == ["0", "false"] else "unhealthy"
+    if len(state) == 4 and state[0] == "running" and state[3] in ("healthy", "unhealthy", "starting"):
+        return state[3]
+    return None
+
+
+def sqlite_size(path):
+    total = 0
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            info = os.lstat(str(path) + suffix)
+        except FileNotFoundError:
+            if suffix:
+                continue
+            return None
+        except OSError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        total += info.st_size
+    return total
 
 
 def directory_size(path):
@@ -89,20 +125,14 @@ def cpr_health(root):
         return {}
     result = {}
     for label, service in (("app", "codex-proxy-rs"), ("postgres", "postgres"), ("redis", "redis")):
-        try:
-            probe = subprocess.run(
-                ["docker", "inspect", "--format",
-                 "{{if .State.Health}}{{.State.Health.Status}}{{end}}", "codex-proxy-rs-" + service + "-1"],
-                capture_output=True, text=True, timeout=4, check=True)
-            status = probe.stdout.strip()
-            if status in ("healthy", "unhealthy", "starting"):
-                result[label] = status
-        except (OSError, subprocess.SubprocessError):
-            continue
+        status = docker_health("codex-proxy-rs-" + service + "-1")
+        if status:
+            result[label] = status
     return result
 
 
-def collect(cpa_log_dir, agy_data_dir="/var/lib/cliproxy-agy", cpr_dir="/root/codex-proxy-rs/.runtime"):
+def collect(cpa_log_dir, agy_data_dir="/var/lib/cliproxy-agy", cpr_dir="/root/codex-proxy-rs/.runtime",
+            cpamp_db=CPAMP_DATABASE):
     log_dir = pathlib.Path(cpa_log_dir)
     response_sizes = [regular_file_size(path) for path in glob.glob(str(log_dir / "v1-responses-*.log"))]
     return {
@@ -115,6 +145,8 @@ def collect(cpa_log_dir, agy_data_dir="/var/lib/cliproxy-agy", cpr_dir="/root/co
         ),
         "container_log_bytes": {label: docker_log_size(name) for label, name in CONTAINERS.items()},
         "agy_data_bytes": directory_size(agy_data_dir),
+        "cpamp_health": docker_health(CONTAINERS["cpamp"]),
+        "cpamp_bytes": sqlite_size(cpamp_db),
         "cpr_bytes": cpr_sizes(cpr_dir),
         "cpr_health": cpr_health(cpr_dir),
     }
@@ -126,9 +158,11 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--agy-data-dir", default="/var/lib/cliproxy-agy")
     parser.add_argument("--cpr-dir", default="/root/codex-proxy-rs/.runtime")
+    parser.add_argument("--cpamp-db", default=CPAMP_DATABASE)
     args = parser.parse_args()
     output = pathlib.Path(args.output)
-    payload = json.dumps(collect(args.cpa_log_dir, args.agy_data_dir, args.cpr_dir), ensure_ascii=False, separators=(",", ":")) + "\n"
+    payload = json.dumps(collect(args.cpa_log_dir, args.agy_data_dir, args.cpr_dir, args.cpamp_db),
+                         ensure_ascii=False, separators=(",", ":")) + "\n"
     fd, temporary = tempfile.mkstemp(prefix=".host-log-metrics-", dir=output.parent)
     try:
         os.fchmod(fd, 0o644)

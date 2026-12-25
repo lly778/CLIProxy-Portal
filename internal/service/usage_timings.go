@@ -93,18 +93,25 @@ func (k *Keys) withUsageTimings(ctx context.Context, key, userID string, req cpa
 		}
 		next.minutes[total.BucketMS] = total
 	}
-	buckets := make(map[int64]store.GatewayTimingTotal)
-	stats := &domain.UsageTimings{ReconcileAtMS: next.dueMS}
-	location := k.UsageTimingLocation
-	if location == nil {
-		location = time.FixedZone("Asia/Shanghai", 8*60*60)
-	}
 	granularity := value.Granularity
 	if granularity == "" {
 		granularity = req.Include.Granularity
 	}
+	value.TimingStats = k.usageTimingStats(req, granularity, next.minutes)
+	value.TimingStats.ReconcileAtMS = next.dueMS
+	k.putUsageTimingSnapshot(key, next)
+	return value
+}
+
+func (k *Keys) usageTimingStats(req cpamp.AnalyticsRequest, granularity string, totals map[int64]domain.GatewayTimingTotal) *domain.UsageTimings {
+	buckets := make(map[int64]domain.GatewayTimingTotal)
+	stats := &domain.UsageTimings{}
+	location := k.UsageTimingLocation
+	if location == nil {
+		location = time.FixedZone("Asia/Shanghai", 8*60*60)
+	}
 	bucketHours := domain.UsageBucketHours(granularity, time.UnixMilli(req.FromMS), time.UnixMilli(req.ToMS))
-	for at, total := range next.minutes {
+	for at, total := range totals {
 		stats.Samples += total.Samples
 		stats.TotalMS += total.TotalMS
 		bucket := domain.UsageBucketStart(time.UnixMilli(at), bucketHours, location).UnixMilli()
@@ -116,9 +123,7 @@ func (k *Keys) withUsageTimings(ctx context.Context, key, userID string, req cpa
 		stats.Buckets = append(stats.Buckets, total)
 	}
 	sort.Slice(stats.Buckets, func(i, j int) bool { return stats.Buckets[i].BucketMS < stats.Buckets[j].BucketMS })
-	value.TimingStats = stats
-	k.putUsageTimingSnapshot(key, next)
-	return value
+	return stats
 }
 
 func (k *Keys) putUsageTimingSnapshot(key string, next *usageTimingSnapshot) {

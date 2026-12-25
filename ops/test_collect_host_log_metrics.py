@@ -12,7 +12,7 @@ spec.loader.exec_module(collector)
 class StorageTests(unittest.TestCase):
     def test_cpr_health_only_accepts_docker_health_states(self):
         with tempfile.TemporaryDirectory() as temp:
-            results = [mock.Mock(stdout="healthy\n"), mock.Mock(stdout="unhealthy\n"), mock.Mock(stdout="unexpected output")]
+            results = [mock.Mock(stdout="running 0 false healthy\n"), mock.Mock(stdout="running 0 false unhealthy\n"), mock.Mock(stdout="unexpected output")]
             with mock.patch.object(collector.subprocess, "run", side_effect=results) as run:
                 self.assertEqual(collector.cpr_health(temp), {"app": "healthy", "postgres": "unhealthy"})
                 self.assertEqual(run.call_count, 3)
@@ -21,6 +21,21 @@ class StorageTests(unittest.TestCase):
             with mock.patch.object(collector.subprocess, "run", side_effect=OSError):
                 self.assertEqual(collector.cpr_health(temp), {})
             self.assertEqual(collector.cpr_health(pathlib.Path(temp) / "missing"), {})
+
+    def test_stopped_container_and_sqlite_volume(self):
+        for line, expected in (("exited 0 false unhealthy", "stopped"), ("exited 0 false", "stopped"),
+                               ("exited 1 false healthy", "unhealthy"), ("exited 137 true", "unhealthy"),
+                               ("running 0 false starting", "starting"), ("running 0 false", None)):
+            with mock.patch.object(collector.subprocess, "run", return_value=mock.Mock(stdout=line)):
+                self.assertEqual(collector.docker_health("test"), expected)
+        with tempfile.TemporaryDirectory() as temp:
+            db = pathlib.Path(temp) / "usage.sqlite"
+            self.assertIsNone(collector.sqlite_size(db))
+            db.write_bytes(b"x" * 123)
+            self.assertEqual(collector.sqlite_size(db), 123)
+            db.with_name("usage.sqlite-wal").write_bytes(b"x" * 2)
+            db.with_name("usage.sqlite-shm").write_bytes(b"x" * 3)
+            self.assertEqual(collector.sqlite_size(db), 128)
 
     def test_data_size_includes_native_index_wal_and_logs_without_following_links(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -58,7 +73,10 @@ class StorageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(collector, "docker_log_size", return_value=4):
             root = pathlib.Path(temp)
             (root / "main.log").write_bytes(b"log")
-            data = collector.collect(root, root / "missing-agy")
+            with mock.patch.object(collector, "docker_health", return_value="stopped"):
+                data = collector.collect(root, root / "missing-agy", root / "missing-cpr", root / "missing-db")
+            self.assertEqual(data["cpamp_health"], "stopped")
+            self.assertIsNone(data["cpamp_bytes"])
             self.assertEqual(data["agy_data_bytes"], 0)
             self.assertEqual(data["cpa_main_log_bytes"], 3)
             self.assertEqual(data["container_log_bytes"], {"portal": 4, "cpamp": 4, "cpa": 4})

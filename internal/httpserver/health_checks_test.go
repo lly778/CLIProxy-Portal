@@ -86,6 +86,48 @@ func TestReadDatabaseSpace(t *testing.T) {
 	}
 }
 
+func TestSingleBackendKeyHealth(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "portal.db"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var cprDown atomic.Bool
+	cpr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cprDown.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Write([]byte(`{"code":200,"data":{"items":[],"total":0}}`))
+	}))
+	defer cpr.Close()
+	fake := &healthReconcileCPAMP{err: errors.New("offline")}
+	s := &Server{Cfg: config.Config{TimeZone: time.UTC}, Keys: service.NewKeys(db, fake)}
+	s.Keys.Relay, err = relay.Open(cpr.URL, "secret", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(backend string) {
+		t.Helper()
+		if err := s.Keys.Reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		v := s.keyReconcileHealthView()
+		if v.Status != "healthy" || v.StatusLabel != "正常" || v.Metric != "对账正常" || v.Message != "门户已核对 "+backend+" 的有效 Key" {
+			t.Fatalf("incorrect %s coverage: %+v", backend, v)
+		}
+	}
+	check("CPR")
+	fake.err = nil
+	check("CPA 和 CPR")
+	cprDown.Store(true)
+	if err := s.Keys.Reconcile(t.Context()); err == nil || s.keyReconcileHealthView().Status == "healthy" {
+		t.Fatal("unavailable selected backend shown as healthy")
+	}
+	s.Keys.Relay.Publish(false)
+	check("CPA")
+}
+
 func TestCPRDatabaseAndRuntimeStorage(t *testing.T) {
 	s := &Server{Cfg: config.Config{TimeZone: time.UTC}, Keys: &service.Keys{Relay: &relay.Remote{}}}
 	now := time.Now()
@@ -108,7 +150,22 @@ func TestCPRDatabaseAndRuntimeStorage(t *testing.T) {
 	if cards[0].Status != "error" || !strings.Contains(cards[0].Message, "Redis 42 B（异常）") || detail.Status != "healthy" {
 		t.Fatal("Redis fault was lost or applied to unrelated storage")
 	}
-	m.CPRHealth["redis"] = "healthy"
+	for key := range m.CPRHealth {
+		m.CPRHealth[key] = "stopped"
+	}
+	cards, detail = compactStorageViews(append(s.appendCPRStorage(nil, m, now), other))
+	if cards[0].Status != "stopped" || cards[0].StatusLabel != "已停用" || cards[0].StorageBytes != 84 ||
+		detail.Status != "healthy" || detail.StorageBytes != 252 || detail.Items[0].Status != "stopped" {
+		t.Fatalf("inactive CPR should preserve storage sizes: %+v %+v", cards, detail)
+	}
+	s.Keys.Relay.Publish(true)
+	cards, detail = compactStorageViews(s.appendCPRStorage(nil, m, now))
+	if cards[0].Status != "error" || detail.Status != "error" {
+		t.Fatal("stopped active CPR not marked as an error")
+	}
+	for key := range m.CPRHealth {
+		m.CPRHealth[key] = "healthy"
+	}
 	delete(m.CPRBytes, "data")
 	v = s.appendCPRStorage(nil, m, now)
 	if v[2].StorageSizeKnown || v[2].Status != "warning" || !v[0].StorageSizeKnown {
@@ -148,12 +205,12 @@ func TestHostLogMetricsViews(t *testing.T) {
 	}
 	write(time.Now().UTC())
 	s := &Server{Cfg: config.Config{HostLogMetricsPath: path, TimeZone: time.UTC}}
-	views := s.hostLogHealthViews()
+	views := s.hostLogHealthViews(s.hostMetrics())
 	if len(views) != 3 || views[0].Metric != "1.0 MB" || views[1].Metric != "2.0 MB" || views[2].Metric != "4.0 KB" || !strings.Contains(views[2].Message, "CPAMP 2.0 KB") {
 		t.Fatalf("host log views = %#v", views)
 	}
 	write(time.Now().Add(-10 * time.Minute))
-	views = s.hostLogHealthViews()
+	views = s.hostLogHealthViews(s.hostMetrics())
 	if views[0].Metric != "—" || views[0].Status != "warning" {
 		t.Fatalf("stale host log view = %#v", views[0])
 	}
@@ -200,9 +257,35 @@ func TestCPAMPDatabaseHealthView(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{Cfg: config.Config{TimeZone: time.UTC}, Keys: service.NewKeys(nil, client)}
-	v := s.cpampDatabaseHealthView(t.Context())
+	v := s.cpampDatabaseHealthView(t.Context(), hostLogMetrics{})
 	if v.Status != "healthy" || v.Metric != "1.0 MB" {
 		t.Fatalf("CPAMP database health = %+v", v)
+	}
+}
+
+func TestStoppedCPAMPStorageRequiresCleanStopAndActiveCPR(t *testing.T) {
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer manager.Close()
+	client, err := cpamp.New(manager.URL, "test-admin-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Cfg: config.Config{TimeZone: time.UTC}, Keys: service.NewKeys(nil, client)}
+	s.Keys.Relay = &relay.Remote{}
+	size := int64(1048576)
+	m := hostLogMetrics{GeneratedAt: time.Now(), CPAMPHealth: "stopped", CPAMPBytes: &size}
+	if v := s.cpampDatabaseHealthView(t.Context(), m); v.Status != "error" {
+		t.Fatalf("selected CPA failure suppressed: %+v", v)
+	}
+	s.Keys.Relay.Publish(true)
+	if v := s.cpampDatabaseHealthView(t.Context(), m); v.Status != "stopped" || v.StatusLabel != "已停用" || v.Metric != "1.0 MB" {
+		t.Fatalf("inactive CPAMP: %+v", v)
+	}
+	m.CPAMPHealth = "unhealthy"
+	if v := s.cpampDatabaseHealthView(t.Context(), m); v.Status != "error" {
+		t.Fatalf("crash suppressed: %+v", v)
 	}
 }
 

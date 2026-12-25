@@ -102,11 +102,11 @@ func TestRelayNativeIngestionAndOfflineHistory(t *testing.T) {
 		t.Fatal("unbound key blocked sync", cursor, err)
 	}
 	page, err := k.GlobalRequests(ctx, 100)
-	if err != nil || len(page.Items) != 2 || page.PortalNote == "" || !page.Items[0].PortalNative || page.Items[0].UpstreamHTTPStatus != 429 || page.Items[0].FailStatusCode == nil || *page.Items[0].FailStatusCode != 200 {
+	if err != nil || len(page.Items) != 2 || page.PortalNote != "" || !page.Items[0].PortalNative || page.Items[0].UpstreamHTTPStatus != 429 || page.Items[0].FailStatusCode == nil || *page.Items[0].FailStatusCode != 200 {
 		t.Fatalf("offline page: %+v %v", page, err)
 	}
 	personal, err := k.UserRequests(ctx, u.ID, u.CreatedAt, 100)
-	if err != nil || len(personal.Items) != 2 || personal.PortalNote == "" {
+	if err != nil || len(personal.Items) != 2 || personal.PortalNote != "" {
 		t.Fatal("offline user page", personal.TotalCount, err)
 	}
 	interrupted := page.Items[1]
@@ -116,6 +116,9 @@ func TestRelayNativeIngestionAndOfflineHistory(t *testing.T) {
 	usage, err := k.GlobalUsage(ctx, now.Add(-time.Hour), now, 100)
 	if err != nil || !usage.PortalOnly || usage.Summary == nil || usage.Summary.TotalCalls != 2 || usage.Summary.TotalTokens != 21 || len(usage.ModelStats) != 1 {
 		t.Fatalf("incomplete local summary %+v %v", usage, err)
+	}
+	if usage.AGYUsageNote != "" || usage.TimingStats == nil || usage.TimingStats.Samples != 2 || usage.TimingStats.TotalMS != 1123 {
+		t.Fatalf("incorrect local gateway/native timing: %+v, %q", usage.TimingStats, usage.AGYUsageNote)
 	}
 	stats, partial, err := k.APIKeyUsageWithCoverage(ctx, []string{hash}, now.Add(-time.Hour), now)
 	if err != nil || !partial || len(stats) != 1 || stats[0].TotalTokens != 21 {
@@ -141,6 +144,47 @@ func TestRelayNativeIngestionAndOfflineHistory(t *testing.T) {
 	v, _ = k.Store.ActiveKey(ctx, u.ID)
 	if !v.LastSeenAt.Equal(now.Add(-4 * time.Minute)) {
 		t.Fatal("last use regressed")
+	}
+}
+
+func TestPortalOnlyUsageTimingScopeAndBuckets(t *testing.T) {
+	ctx := t.Context()
+	raw := "portal-timings"
+	k, user := parityKeys(t, offlineUsage{&relayCPA{keys: []string{raw}}}, raw)
+	k.Relay, _ = relay.Open("http://cpr.invalid", "secret", true)
+	now := k.Now()
+	start := domain.UsageBucketStart(now, 3, k.UsageTimingLocation).Add(-6 * time.Hour)
+	save := func(id, key string, offset, elapsed time.Duration, local bool) {
+		t.Helper()
+		at := start.Add(offset)
+		row := store.GatewayRequestTiming{ID: id, UserID: user.ID, APIKeyHash: cpamp.HashAPIKey(key), CPARequestID: id,
+			StartedAt: at, EndedAt: at.Add(elapsed), TotalMS: elapsed.Milliseconds(), Completed: true, StatusCode: 200}
+		if local {
+			row.AGY = &store.AGYUsage{Model: "agy/test"}
+		}
+		if err := k.Store.SaveGatewayRequestTiming(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("first", raw, time.Minute, time.Second, true)
+	save("second", raw, time.Hour, 2*time.Second, true)
+	save("third", raw, time.Hour+time.Minute, 6*time.Second, true)
+	save("other-key", "other", 3*time.Hour, 11*time.Second, true)
+	save("cpa-history", raw, 4*time.Hour, time.Minute, false)
+	from := now.Add(-7 * 24 * time.Hour)
+	personal, err := k.Usage(ctx, user.ID, from, now, 1)
+	if stats := personal.TimingStats; err != nil || stats == nil || len(stats.Buckets) != 1 || stats.Buckets[0].BucketMS != start.UnixMilli() ||
+		stats.Buckets[0].Samples != 3 || stats.Buckets[0].TotalMS != 9000 || !strings.Contains(personal.AGYUsageNote, "3 条成功请求") || strings.Contains(personal.AGYUsageNote, "CPAMP") {
+		t.Fatalf("personal timings=%+v note=%q err=%v", stats, personal.AGYUsageNote, err)
+	}
+	global, err := k.GlobalUsage(ctx, from, now, 1)
+	if stats := global.TimingStats; err != nil || stats == nil || stats.Samples != 4 || stats.TotalMS != 20000 || len(stats.Buckets) != 2 ||
+		stats.Buckets[1].BucketMS != start.Add(3*time.Hour).UnixMilli() || stats.Buckets[1].Samples != 1 {
+		t.Fatalf("global timings=%+v err=%v", stats, err)
+	}
+	k.Relay.Publish(false)
+	if k.LocalUsageNotice() == "" {
+		t.Fatal("missing history for the selected CPA backend should still be reported")
 	}
 }
 

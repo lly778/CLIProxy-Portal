@@ -58,7 +58,7 @@ func TestAGYStorageJoinsOtherStorageAndMissingMetricsStayUnknown(t *testing.T) {
 		}
 	}
 	write(map[string]any{"agy_data_bytes": 1024})
-	views := s.hostLogHealthViews()
+	views := s.hostLogHealthViews(s.hostMetrics())
 	if len(views) != 4 || views[3].StorageBytes != 1024 {
 		t.Fatalf("AGY bytes not collected: %+v", views)
 	}
@@ -68,7 +68,7 @@ func TestAGYStorageJoinsOtherStorageAndMissingMetricsStayUnknown(t *testing.T) {
 		t.Fatalf("AGY not added exactly once: %+v", result)
 	}
 	write(nil)
-	result, _ = compactStorageViews(s.hostLogHealthViews())
+	result, _ = compactStorageViews(s.hostLogHealthViews(s.hostMetrics()))
 	if result[0].Metric != "—" || result[0].Status != "warning" {
 		t.Fatal("old collector missing AGY falsely showed complete total")
 	}

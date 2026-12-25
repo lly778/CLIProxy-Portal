@@ -101,14 +101,16 @@ func compactStorageViews(items []webui.HealthCheckView) ([]webui.HealthCheckView
 func storageTotal(name string, items []webui.HealthCheckView) webui.HealthCheckView {
 	v := webui.HealthCheckView{Component: name, Status: "healthy", StatusLabel: "正常", Metric: "—"}
 	complete := len(items) > 0
+	allStopped := len(items) > 0
 	var total int64
 	for _, item := range items {
+		allStopped = allStopped && item.Status == "stopped"
 		if item.CheckedAt != "" && (v.CheckedAt == "" || item.CheckedAt < v.CheckedAt) {
 			v.CheckedAt = item.CheckedAt
 		}
 		if item.Status == "error" {
 			v.Status, v.StatusLabel = "error", "异常"
-		} else if item.Status != "healthy" && v.Status != "error" {
+		} else if item.Status != "healthy" && item.Status != "stopped" && v.Status != "error" {
 			v.Status, v.StatusLabel = "warning", "需关注"
 		}
 		if !item.StorageSizeKnown || item.StorageBytes < 0 || total > (1<<63-1)-item.StorageBytes {
@@ -119,6 +121,9 @@ func storageTotal(name string, items []webui.HealthCheckView) webui.HealthCheckV
 	}
 	if complete {
 		v.StorageBytes, v.StorageSizeKnown, v.Metric = total, true, fileSizeLabel(total)
+		if allStopped {
+			v.Status, v.StatusLabel = "stopped", "已停用"
+		}
 	} else if v.Status == "healthy" {
 		v.Status, v.StatusLabel = "warning", "需关注"
 	}
