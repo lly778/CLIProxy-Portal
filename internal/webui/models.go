@@ -562,7 +562,8 @@ type UpstreamAccountQuotaView struct {
 type RelayAccount struct {
 	ID, Label, Provider, Status string
 	Enabled                     bool
-	Windows                     []string
+	Quotas                      []UpstreamAccountQuotaView
+	Stale                       bool
 }
 type RelayPanel struct {
 	Active, Ready, KeysKnown bool

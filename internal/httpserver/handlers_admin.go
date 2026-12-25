@@ -900,19 +900,10 @@ func (s *Server) adminUpstreamChannelView(r *http.Request, channel string, layou
 				for _, window := range quota.Windows {
 					label := upstreamAccountQuotaLabel(channel, window.Label, window.Period)
 					plan := ""
-					if channel == "codex" && !strings.EqualFold(strings.TrimSpace(window.PlanType), "unknown") {
-						plan = strings.ToUpper(strings.TrimSpace(window.PlanType))
-						if plan == "PROLITE" {
-							plan = "Pro Lite"
-						}
+					if channel == "codex" {
+						plan = window.PlanType
 					}
-					statusClass := "success"
-					if window.RemainingPercent < 20 {
-						statusClass = "danger"
-					} else if window.RemainingPercent < 50 {
-						statusClass = "warning"
-					}
-					row.Quotas = append(row.Quotas, webui.UpstreamAccountQuotaView{Label: label, Plan: plan, RemainingPercent: window.RemainingPercent, StatusClass: statusClass, ResetAt: s.formatTime(window.ResetAt)})
+					row.Quotas = append(row.Quotas, s.accountQuotaRow(label, plan, window.RemainingPercent, window.ResetAt))
 				}
 				if channel == "antigravity" {
 					row.QuotaGroups = groupAccountQuotaViews(row.Quotas)

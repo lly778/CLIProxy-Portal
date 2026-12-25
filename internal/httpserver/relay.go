@@ -4,7 +4,7 @@ import (
 	"cliproxy-portal/internal/webui"
 	"context"
 	"encoding/json"
-	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -39,14 +39,30 @@ func (s *Server) loadRelay(r *http.Request, v *webui.AdminUpstreamsView) {
 			if name == "" {
 				name = q.LabelDisplay
 			}
-			value := fmt.Sprintf("%s 剩余 %.0f%%", name, max(0.0, min(100.0, 100-*q.UsedPercent)))
-			if q.ResetAtDisplay != "" {
-				value += " · 重置 " + q.ResetAtDisplay
+			switch q.WindowSeconds {
+			case 18000:
+				name = "5H"
+			case 604800:
+				name = "7D"
+			default:
+				if name == "5小时额度" {
+					name = "5H"
+				} else if name != "" {
+					name = upstreamAccountQuotaLabel("cpr", name, "")
+				} else {
+					name = "额度"
+				}
 			}
-			if q.Stale {
-				value += "（上次同步）"
+			reset, err := time.Parse(time.RFC3339, q.ResetAt)
+			row := s.accountQuotaRow(name, a.PlanTypeDisplay, int(math.Round(100-*q.UsedPercent)), reset)
+			if err != nil && q.ResetAtDisplay != "" {
+				row.ResetAt = q.ResetAtDisplay
+				if t, e := time.Parse("2006-01-02 15:04:05", q.ResetAtDisplay); e == nil {
+					row.ResetAt = t.Format("2006-01-02 15:04")
+				}
 			}
-			item.Windows = append(item.Windows, value)
+			item.Stale = item.Stale || q.Stale
+			item.Quotas = append(item.Quotas, row)
 		}
 		p.Accounts = append(p.Accounts, item)
 		if a.Available() {

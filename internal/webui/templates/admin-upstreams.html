@@ -178,10 +178,10 @@
     <form method="post" action="/admin/relay"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button class="button secondary" name="action" value="sync">补齐 CPR 缺失的 Key</button></form>
   </div>
   {{range .Accounts}}
-    <article class="upstream-row">
-      <div class="upstream-main"><strong>{{.Label}}</strong><span class="muted small">{{.Provider}} · {{.Status}}</span></div>
-      <div>{{range .Windows}}<p class="muted small">{{.}}</p>{{else}}<span class="muted small">暂无额度数据</span>{{end}}</div>
-      <form class="button-row" method="post" action="/admin/relay">
+    <article class="upstream-row upstream-row-codex">
+      <div class="upstream-identity"><span class="upstream-icon" aria-hidden="true">C</span><div class="upstream-main"><strong>{{unobfuscatedEmail .Label}}</strong><span class="muted small">{{.Provider}} · {{.Status}}</span></div></div>
+      <div class="upstream-account-quotas">{{range .Quotas}}{{template "upstream-account-quota-row" .}}{{else}}<span class="muted small">暂无额度数据</span>{{end}}{{if .Stale}}<small class="muted">部分额度为上次同步数据</small>{{end}}</div>
+      <form class="upstream-actions" method="post" action="/admin/relay">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="id" value="{{.ID}}">
         <button class="button secondary" name="action" value="refresh">刷新额度</button>
         {{if .Enabled}}<button class="button danger-outline" name="action" value="disable">停用</button>{{else}}<button class="button secondary" name="action" value="enable">启用</button>{{end}}

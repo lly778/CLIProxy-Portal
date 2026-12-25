@@ -3,7 +3,26 @@ package httpserver
 import (
 	"cliproxy-portal/internal/webui"
 	"strings"
+	"time"
 )
+
+func (s *Server) accountQuotaRow(label, plan string, remaining int, reset time.Time) webui.UpstreamAccountQuotaView {
+	plan = strings.ToUpper(strings.TrimSpace(plan))
+	switch plan {
+	case "UNKNOWN", "未知套餐":
+		plan = ""
+	case "PROLITE", "PRO LITE":
+		plan = "Pro Lite"
+	}
+	remaining = max(0, min(100, remaining))
+	class := "success"
+	if remaining < 20 {
+		class = "danger"
+	} else if remaining < 50 {
+		class = "warning"
+	}
+	return webui.UpstreamAccountQuotaView{Label: label, Plan: plan, RemainingPercent: remaining, StatusClass: class, ResetAt: s.formatTime(reset)}
+}
 
 // Account rows use the original compact Codex periods; shared pool titles keep
 // their descriptive labels. Other providers retain their model-group labels.

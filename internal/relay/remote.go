@@ -101,6 +101,7 @@ type Account struct {
 	Quota                                              struct {
 		Windows []struct {
 			LabelDisplay, WindowLabelDisplay, ResetAt, ResetAtDisplay string
+			WindowSeconds                                             int64
 			UsedPercent                                               *float64
 			Stale                                                     bool
 		}
