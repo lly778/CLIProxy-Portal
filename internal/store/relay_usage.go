@@ -48,10 +48,16 @@ type RelayReceipt struct {
 // Persist only verified hashes. An ID must never be reassigned to a different
 // user by a stale CPR inventory or by a restore from a different deployment.
 func (s *Store) BindRelayKey(ctx context.Context, id, hash string) error {
+	return bindRelayKey(ctx, s.db, id, hash)
+}
+
+func bindRelayKey(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, id, hash string) error {
 	if id == "" || hash == "" {
 		return errors.New("CPR Key 身份缺失")
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO relay_key_bindings(key_id,key_hash) VALUES(?,?) ON CONFLICT(key_id) DO UPDATE SET key_hash=excluded.key_hash WHERE key_hash=excluded.key_hash`, id, hash)
+	result, err := db.ExecContext(ctx, `INSERT INTO relay_key_bindings(key_id,key_hash) VALUES(?,?) ON CONFLICT(key_id) DO UPDATE SET key_hash=excluded.key_hash WHERE key_hash=excluded.key_hash`, id, hash)
 	if err != nil {
 		return err
 	}

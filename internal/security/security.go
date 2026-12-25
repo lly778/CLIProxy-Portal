@@ -105,12 +105,14 @@ func NewID(prefix string) (string, error) {
 	return prefix + token, nil
 }
 
+const APIKeyPrefix = "cpa_portal_"
+
 func NewAPIKey() (string, error) {
 	token, err := RandomToken(32)
 	if err != nil {
 		return "", err
 	}
-	return "cpa_portal_" + token, nil
+	return APIKeyPrefix + token, nil
 }
 
 func NewResetCode() (string, error) {

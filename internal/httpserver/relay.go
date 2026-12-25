@@ -19,6 +19,11 @@ func (s *Server) loadRelay(r *http.Request, v *webui.AdminUpstreamsView) {
 	v.Relay = p
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
+	if s.Store != nil {
+		if keys, err := s.Store.PendingKeys(ctx); err == nil {
+			p.PendingKeys = len(keys)
+		}
+	}
 	accounts, e := s.Keys.RelayAccounts(ctx)
 	if e != nil {
 		p.Error += " 无法读取 CPR 账号。" + e.Error()
@@ -108,7 +113,7 @@ func (s *Server) adminRelay(w http.ResponseWriter, r *http.Request) {
 		}
 	case "sync":
 		err = s.Keys.SyncRelay(ctx)
-		message = "已同步缺失的 Key"
+		message = "CPA 与 CPR 的门户 Key 已同步"
 	case "enable", "disable", "refresh":
 		id := r.PostForm.Get("id")
 		if id == "" {

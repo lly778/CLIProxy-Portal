@@ -175,6 +175,19 @@ func (g *Gateway) serveProtectedHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		// A CPA instance that was offline during revocation may still have
+		// its old copy. Reject revoked portal keys until manual sync removes it.
+		if raw := apiKey(r); raw != "" && g.store != nil && g.keys.Relay != nil {
+			owner, err := g.store.KeyByHash(r.Context(), cpamp.HashAPIKey(raw))
+			if err != nil && !store.IsNotFound(err) {
+				http.Error(w, "Key verification unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err == nil && owner.Status != "active" {
+				http.Error(w, "Invalid API key", http.StatusUnauthorized)
+				return
+			}
+		}
 		identityCleanup, identityErr := g.applyCodexIdentityCompatibility(r)
 		if identityCleanup != nil {
 			defer identityCleanup()

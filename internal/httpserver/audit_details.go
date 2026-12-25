@@ -97,7 +97,7 @@ func auditActionDisplay(action string) string {
 	case "relay.refresh":
 		return "刷新 CPR 账号额度"
 	case "relay.sync":
-		return "同步 CPR 客户端 Key"
+		return "同步 CPA 与 CPR 的门户 Key"
 	case "relay.settings":
 		return "修改 CPR 提供商配置"
 	case "backup.cpr.request":

@@ -17,8 +17,7 @@ import (
 	"cliproxy-portal/internal/store"
 )
 
-// Both backends share portal-issued keys. CPA remains the reconciliation source.
-// A missing CPR account or partial inventory must never revoke a portal key.
+// Validate the destination without requiring the old backend to be online.
 func (k *Keys) SwitchRelay(ctx context.Context, on bool) error {
 	k.routeMu.Lock()
 	defer k.routeMu.Unlock()
@@ -29,6 +28,15 @@ func (k *Keys) SwitchRelay(ctx context.Context, on bool) error {
 	defer k.presetMu.Unlock()
 	if on == k.Relay.Active() {
 		return nil
+	}
+	pending, err := k.Store.PendingKeys(ctx)
+	if err != nil {
+		return err
+	}
+	for _, key := range pending {
+		if (key.Target == "cpr") == on {
+			return errors.New("目标后端还有待同步的 Key，请先同步 Key 再切换")
+		}
 	}
 	if on {
 		accounts, err := k.Relay.Accounts(ctx)
@@ -48,6 +56,8 @@ func (k *Keys) SwitchRelay(ctx context.Context, on bool) error {
 		if err = k.checkRelayKeys(ctx, false, true); err != nil {
 			return err
 		}
+	} else if k.CPAMP == nil {
+		return errors.New("未配置 CPA / CPAMP，未切换")
 	} else {
 		if _, err := k.CPAMP.ListAPIKeys(ctx); err != nil {
 			return errors.New("CPA / CPAMP 暂时无法读取 Key，未切换")
@@ -61,48 +71,61 @@ func (k *Keys) SwitchRelay(ctx context.Context, on bool) error {
 	return nil
 }
 
-func (k *Keys) SyncRelay(ctx context.Context) error {
-	k.routeMu.Lock()
-	defer k.routeMu.Unlock()
-	return k.checkRelayKeys(ctx, true, false)
-}
-
 type relayKeyDrift struct{ missing, disabled, extra int }
 
 func (d *relayKeyDrift) Error() string {
 	return fmt.Sprintf("CPR 缺少 %d 把，已停用 %d 把，额外启用 %d 把", d.missing, d.disabled, d.extra)
 }
 func (k *Keys) checkRelayKeys(ctx context.Context, create, probe bool) error {
-	rows, err := k.Relay.Entries(ctx)
+	b, err := k.keyBackends(ctx)
 	if err != nil {
 		return err
 	}
+	if !b.cpr || create && !b.cpa {
+		return errors.New("无法读取同步需要的上游 Key")
+	}
+	return k.verifyRelayInventory(ctx, b, create, probe)
+}
+
+func (k *Keys) verifyRelayInventory(ctx context.Context, b keyBackends, create, probe bool) error {
 	active, err := k.Store.ActiveKeys(ctx)
 	if err != nil {
 		return errors.New("读取门户 Key 失败")
 	}
-	raw, err := k.CPAMP.ListAPIKeys(ctx)
-	if err != nil {
-		return errors.New("读取 CPA Key 失败")
-	}
-	byHash := map[string]string{}
-	for _, value := range raw {
-		byHash[cpamp.HashAPIKey(value)] = value
-	}
+	rows, byHash := b.rows, b.raw
 	var example string
 	drift := &relayKeyDrift{}
 	matched := map[string]bool{}
 	for _, key := range active {
 		value := byHash[key.Hash]
+		var row relay.Entry
 		if value == "" {
-			return errors.New("门户与 CPA 的 Key 不一致，请先检查对账状态")
+			target, e := k.Store.PendingKeyTarget(ctx, key.Hash)
+			if e != nil {
+				return e
+			}
+			if b.cpa && target != "cpa" {
+				return errors.New("门户与 CPA 的 Key 不一致，请先检查对账状态")
+			}
+			row, err = k.boundRelayEntry(ctx, rows, key.Hash)
+		} else {
+			row, err = k.Relay.Match(ctx, rows, value)
 		}
-		row, err := k.Relay.Match(ctx, rows, value)
 		if err != nil {
 			return err
 		}
 		if row.ID == "" {
-			if !create {
+			if !create && !probe {
+				target, e := k.Store.PendingKeyTarget(ctx, key.Hash)
+				if e != nil {
+					return e
+				}
+				if target == "cpr" {
+					// Already shown as a pending change, not an unexpected loss.
+					continue
+				}
+			}
+			if !create || value == "" {
 				drift.missing++
 				continue
 			}
@@ -119,13 +142,20 @@ func (k *Keys) checkRelayKeys(ctx context.Context, create, probe bool) error {
 			drift.disabled++
 			continue
 		}
-		example = value
+		if value != "" {
+			example = value
+		} else if probe && example == "" {
+			example, err = k.Relay.BoundKey(ctx, row.ID, key.Hash)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	for _, row := range rows {
 		if row.Enabled && !matched[row.ID] {
 			// Only a previously bound portal key, now absent from CPA, can
 			// be disabled automatically. Unrelated CPR keys are report-only.
-			if !probe && !create {
+			if !probe && !create && b.cpa {
 				disabled, err := k.disableRevokedRelayKey(ctx, row, byHash)
 				if err != nil {
 					return err
@@ -183,65 +213,46 @@ func (k *Keys) disableRevokedRelayKey(ctx context.Context, row relay.Entry, inve
 	return true, nil
 }
 
-// When CPA no longer holds the plaintext, an explicit revoke must still
-// remove the CPR copy. Match the full digest, never a name or masked prefix.
-func (k *Keys) removeRelayDigest(ctx context.Context, hash string) error {
-	if k.Relay == nil {
-		return nil
+func (k *Keys) relayExampleKey(ctx context.Context) (string, error) {
+	if k.CPAMP != nil {
+		read, cancel := context.WithTimeout(ctx, 3*time.Second)
+		keys, err := k.CPAMP.ListAPIKeys(read)
+		cancel()
+		if err == nil {
+			for _, key := range keys {
+				if owner, err := k.Store.KeyByHash(ctx, cpamp.HashAPIKey(key)); err == nil && owner.Status == "active" {
+					if target, err := k.Store.PendingKeyTarget(ctx, owner.Hash); err == nil && target != "cpr" {
+						return key, nil
+					}
+				}
+			}
+		}
 	}
 	rows, err := k.Relay.Entries(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, row := range rows {
-		if bound, e := k.Store.RelayKeyHash(ctx, row.ID); e == nil && bound != hash {
+		if !row.Enabled {
 			continue
-		} else if e != nil && !errors.Is(e, sql.ErrNoRows) {
-			return e
 		}
-		digest, e := k.Relay.EntryDigest(ctx, row)
-		if e != nil {
-			return e
+		hash, err := k.Store.RelayKeyHash(ctx, row.ID)
+		if err != nil {
+			continue
 		}
-		if digest == hash {
-			if e = k.Store.BindRelayKey(ctx, row.ID, hash); e != nil {
-				return e
-			}
-			return k.Relay.Delete(ctx, row.ID)
+		if key, err := k.Store.KeyByHash(ctx, hash); err == nil && key.Status == "active" {
+			return k.Relay.BoundKey(ctx, row.ID, hash)
 		}
 	}
-	return nil
+	return "", errors.New("暂无有效门户 Key")
 }
-func (k *Keys) removeRelayKey(ctx context.Context, raw string) error {
-	rows, e := k.Relay.Entries(ctx)
-	if e != nil {
-		return e
-	}
-	row, e := k.Relay.Match(ctx, rows, raw)
-	if e != nil || row.ID == "" {
-		return e
-	}
-	if err := k.Store.BindRelayKey(ctx, row.ID, cpamp.HashAPIKey(raw)); err != nil {
-		return err
-	}
-	return k.Relay.Delete(ctx, row.ID)
-}
+
 func (k *Keys) relayDefinitions(ctx context.Context) (map[string][]string, error) {
-	keys, e := k.CPAMP.ListAPIKeys(ctx)
+	raw, e := k.relayExampleKey(ctx)
 	if e != nil {
 		return nil, e
 	}
 	declared := map[string][]string{}
-	var raw string
-	for _, key := range keys {
-		if owner, err := k.Store.KeyByHash(ctx, cpamp.HashAPIKey(key)); err == nil && owner.Status == "active" {
-			raw = key
-			break
-		}
-	}
-	if raw == "" {
-		return nil, errors.New("暂无有效门户 Key")
-	}
 	list, e := k.Relay.Models(ctx, raw)
 	if e != nil {
 		return nil, e

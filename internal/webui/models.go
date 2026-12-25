@@ -572,6 +572,7 @@ type RelayAccount struct {
 }
 type RelayPanel struct {
 	EnabledCount, DisabledCount int
+	PendingKeys                 int
 	Active, Ready               bool
 	Error, Notice               string
 	Accounts                    []RelayAccount

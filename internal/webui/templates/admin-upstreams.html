@@ -164,13 +164,15 @@
   <div class="section-head compact upstream-credentials-head">
     <div><h2>接入后端 <span class="badge success">{{if .Active}}CPR{{else}}CPA / CPAMP{{end}}</span></h2>
     <p class="muted small">切换后新请求立即生效，进行中的请求和 AGY 路由不变。</p></div>
-    <form method="post" action="/admin/relay">
+    <form method="post" action="/admin/relay" class="button-row">
       <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <button class="button secondary" name="action" value="sync">同步 Key</button>
       {{if .Active}}<button class="button primary" name="action" value="cpa">切回 CPA / CPAMP</button>
       {{else}}<button class="button primary" name="action" value="cpr">切换到 CPR</button>{{end}}
     </form>
   </div>
   {{if .Notice}}<div class="alert success" role="status" data-relay-notice>{{.Notice}}</div>{{end}}
+  {{if .PendingKeys}}<div class="alert warning" role="status">有 {{.PendingKeys}} 条 Key 变更待同步。两个后端都启动后，请点击「同步 Key」。系统会先处理撤销，再补齐有效 Key。</div>{{end}}
   {{if .Error}}<div class="alert danger" role="alert">{{.Error}}</div>{{end}}
   {{if and (not .Ready) (not .Error)}}<p class="alert warning">CPR 暂无可用上游账号，请先在 CPR 管理页添加并启用账号。</p>{{end}}
   <div class="section-head compact">

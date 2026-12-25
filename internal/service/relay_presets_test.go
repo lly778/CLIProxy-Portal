@@ -57,6 +57,10 @@ func TestSharedPortalKeyAndRelayEditor(t *testing.T) {
 			raw = request.CustomKey
 			data = map[string]string{"id": "one"}
 		case "/api/admin/client-keys":
+			if raw == "" {
+				data = map[string]any{"total": 0, "items": []any{}}
+				break
+			}
 			data = map[string]any{"total": 1, "items": []any{map[string]any{"id": "one", "prefix": raw[:10], "enabled": true}}}
 		case "/api/admin/client-keys/reveal":
 			data = map[string]string{"plaintextKey": raw}

@@ -249,16 +249,40 @@ func (r *Remote) EntryDigest(ctx context.Context, row Entry) (string, error) {
 	if cached, ok := r.verified.Load(version); ok {
 		return cached.(string), nil
 	}
-	var value struct{ PlaintextKey string }
-	if err := r.call(ctx, "/api/admin/client-keys/reveal?id="+url.QueryEscape(row.ID), nil, &value, ""); err != nil {
+	raw, err := r.reveal(ctx, row.ID)
+	if err != nil {
 		return "", err
 	}
-	if value.PlaintextKey == "" || row.ID == "" {
-		return "", errors.New("CPR 未确认 Key 身份")
-	}
-	hash := cpamp.HashAPIKey(value.PlaintextKey)
+	hash := cpamp.HashAPIKey(raw)
 	r.verified.Store(version, hash)
 	return hash, nil
+}
+
+func (r *Remote) reveal(ctx context.Context, id string) (string, error) {
+	if id == "" {
+		return "", errors.New("CPR Key 身份缺失")
+	}
+	var value struct{ PlaintextKey string }
+	if err := r.call(ctx, "/api/admin/client-keys/reveal?id="+url.QueryEscape(id), nil, &value, ""); err != nil {
+		return "", err
+	}
+	if value.PlaintextKey == "" {
+		return "", errors.New("CPR 未确认 Key 身份")
+	}
+	return value.PlaintextKey, nil
+}
+
+// BoundKey reads a previously bound portal key for one operation. Never
+// persist the plaintext or substitute a different key after a restore.
+func (r *Remote) BoundKey(ctx context.Context, id, hash string) (string, error) {
+	raw, err := r.reveal(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if cpamp.HashAPIKey(raw) != hash {
+		return "", errors.New("CPR Key 与门户绑定不一致")
+	}
+	return raw, nil
 }
 func (r *Remote) Models(ctx context.Context, raw string) (cpamp.ModelListResponse, error) {
 	var list cpamp.ModelListResponse

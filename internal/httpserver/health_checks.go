@@ -35,6 +35,8 @@ func (s *Server) keyReconcileHealthView() webui.HealthCheckView {
 		if status.Difference != "" {
 			v.Metric, v.Message = "存在差异", status.Difference
 		}
+	} else if status.Difference != "" {
+		v.StatusLabel, v.Metric, v.Message = "需关注", "部分同步", status.Difference
 	} else {
 		v.Status, v.StatusLabel = "healthy", "正常"
 		v.Metric, v.Message = "对账正常", "门户与上游 Key 状态已同步"

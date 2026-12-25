@@ -513,39 +513,31 @@ func (k *Keys) Issue(ctx context.Context, user domain.User) (string, domain.APIK
 	}
 	alias := security.Alias(user.Name, user.Phone, user.ID)
 	next := domain.APIKey{ID: id, UserID: user.ID, Hash: hash, LastFour: security.LastFour(secret), Alias: alias, Status: "active", IssuedAt: now}
-	if err = k.CPAMP.AddAPIKey(ctx, secret); err != nil {
+	backends, err := k.keyBackends(ctx)
+	if err != nil {
 		return "", domain.APIKey{}, err
 	}
-	if err = k.upsertAlias(ctx, hash, alias); err != nil {
-		_ = k.CPAMP.RemoveAPIKey(ctx, secret)
-		return "", domain.APIKey{}, fmt.Errorf("写入 Key 别名失败: %w", err)
-	}
 	var added string
-	if k.Relay != nil {
-		added, err = k.Relay.Register(ctx, secret, alias)
-		if err == nil {
-			err = k.Store.BindRelayKey(ctx, added, hash)
-		}
-		if err != nil {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer cancel()
-			if added != "" {
-				_ = k.Relay.Delete(cleanup, added)
-			}
-			_ = k.CPAMP.RemoveAPIKey(cleanup, secret)
-			_ = k.CPAMP.DeleteAlias(cleanup, hash)
+	if backends.cpa {
+		if err = k.addCPAKey(ctx, secret, alias); err != nil {
 			return "", domain.APIKey{}, err
 		}
 	}
-	if err = k.Store.SwapActiveKey(ctx, "", next); err != nil {
+	if backends.cpr {
+		added, err = k.Relay.Register(ctx, secret, alias)
+	}
+	if err == nil {
+		err = k.Store.SaveIssuedKey(ctx, next, added, backends.pending)
+	}
+	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		ctx = cleanup
 		if added != "" {
-			_ = k.Relay.Delete(ctx, added)
+			_ = k.Relay.Delete(cleanup, added)
 		}
-		_ = k.CPAMP.RemoveAPIKey(ctx, secret)
-		_ = k.CPAMP.DeleteAlias(ctx, hash)
+		if backends.cpa {
+			_ = k.deleteCPAKey(cleanup, secret, hash)
+		}
 		return "", domain.APIKey{}, fmt.Errorf("保存 Key 状态失败: %w", err)
 	}
 	_ = k.Store.DeleteModelTestResults(ctx, user.ID)
@@ -553,6 +545,10 @@ func (k *Keys) Issue(ctx context.Context, user domain.User) (string, domain.APIK
 }
 
 func (k *Keys) Revoke(ctx context.Context, user domain.User) (bool, error) {
+	return k.revokeKey(ctx, user, "")
+}
+
+func (k *Keys) revokeKey(ctx context.Context, user domain.User, expectedHash string) (bool, error) {
 	k.routeMu.Lock()
 	defer k.routeMu.Unlock()
 	active, err := k.Store.ActiveKey(ctx, user.ID)
@@ -562,34 +558,31 @@ func (k *Keys) Revoke(ctx context.Context, user domain.User) (bool, error) {
 		}
 		return false, err
 	}
-	raw, err := k.rawKeyByHash(ctx, active.Hash)
+	// A delayed retry for a previous key must not revoke its replacement.
+	if expectedHash != "" && active.Hash != expectedHash {
+		return false, nil
+	}
+	backends, err := k.keyBackends(ctx)
 	if err != nil {
-		if errors.Is(err, errKeyMissing) {
-			if e := k.removeRelayDigest(ctx, active.Hash); e != nil {
-				return true, e
-			}
-			if e := k.Store.SetKeyStatus(ctx, active.Hash, "external_revoked"); e != nil {
-				return true, e
-			}
-			_ = k.CPAMP.DeleteAlias(ctx, active.Hash)
-			_ = k.Store.DeleteModelTestResults(ctx, user.ID)
-			return false, nil
-		}
 		return true, err
 	}
-	if k.Relay != nil {
-		if err = k.removeRelayKey(ctx, raw); err != nil {
+	raw := backends.raw[active.Hash]
+	if backends.cpr {
+		if err = k.deleteRelayCopy(ctx, backends.rows, active.Hash, raw); err != nil {
 			return true, err
 		}
 	}
-	if err = k.CPAMP.RemoveAPIKey(ctx, raw); err != nil {
-		return true, err
+	status := "revoked"
+	if backends.cpa {
+		if raw == "" && k.Relay == nil {
+			status = "external_revoked"
+		}
+		if err = k.deleteCPAKey(ctx, raw, active.Hash); err != nil {
+			return true, err
+		}
 	}
-	if err = k.CPAMP.DeleteAlias(ctx, active.Hash); err != nil {
+	if err = k.Store.SaveRevokedKey(ctx, active.Hash, status, backends.pending); err != nil {
 		return true, err
-	}
-	if err := k.Store.SetKeyStatus(ctx, active.Hash, "revoked"); err != nil {
-		return false, err
 	}
 	_ = k.Store.DeleteModelTestResults(ctx, user.ID)
 	return false, nil
@@ -603,8 +596,32 @@ var errKeyMissing = errors.New("key no longer exists in CPA")
 var ErrKeyExternallyRevoked = errors.New("API Key 已被 CPA 或 CPAMP 外部撤销")
 
 func (k *Keys) rawKeyByHash(ctx context.Context, hash string) (string, error) {
+	target, err := k.Store.PendingKeyTarget(ctx, hash)
+	if err != nil {
+		return "", err
+	}
+	if target != "" && (target == "cpr") == k.Relay.Active() {
+		return "", errors.New("当前后端的 Key 待同步，请联系管理员")
+	}
+	if k.Relay.Active() && (target == "cpa" || k.CPAMP == nil) {
+		rows, err := k.Relay.Entries(ctx)
+		if err != nil {
+			return "", err
+		}
+		return k.boundRelayRaw(ctx, rows, hash)
+	}
+	if k.CPAMP == nil {
+		return "", errors.New("CPA / CPAMP 未配置")
+	}
 	keys, err := k.CPAMP.ListAPIKeys(ctx)
 	if err != nil {
+		if k.Relay.Active() {
+			rows, e := k.Relay.Entries(ctx)
+			if e != nil {
+				return "", e
+			}
+			return k.boundRelayRaw(ctx, rows, hash)
+		}
 		return "", err
 	}
 	for _, raw := range keys {
@@ -638,7 +655,7 @@ func (k *Keys) TestKey(ctx context.Context, userID string) ([]cpamp.Model, error
 	_, ok := k.CPAMP.(interface {
 		ListModelsWithAPIKey(context.Context, string) (cpamp.ModelListResponse, error)
 	})
-	if !ok {
+	if !ok && !k.Relay.Active() {
 		return nil, errors.New("CPAMP 客户端不支持 Key 测试")
 	}
 	result, err := k.modelsWithAPIKey(ctx, raw)
@@ -2265,6 +2282,17 @@ func (k *Keys) hashesForUser(ctx context.Context, userID string) ([]string, erro
 }
 
 func (k *Keys) Models(ctx context.Context) ([]cpamp.Model, error) {
+	if k.Relay.Active() {
+		key, err := k.relayExampleKey(ctx)
+		if err != nil {
+			return nil, err
+		}
+		result, err := k.Relay.Models(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		return k.VisibleModels(ctx, result.Data)
+	}
 	raw, err := k.CPAMP.ListAPIKeys(ctx)
 	if err != nil {
 		return nil, err
@@ -2314,13 +2342,35 @@ func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 			k.routeMu.Unlock()
 		}
 	}()
-	current, err := k.CPAMP.ListAPIKeys(ctx)
+	pending, err := k.Store.PendingKeys(ctx)
 	if err != nil {
 		return err
 	}
-	set := make(map[string]struct{}, len(current))
-	for _, raw := range current {
-		set[cpamp.HashAPIKey(raw)] = struct{}{}
+	waitingCPA := make(map[string]bool)
+	if len(pending) > 0 {
+		difference = fmt.Sprintf("有 %d 条 Key 变更待手动同步", len(pending))
+		for _, key := range pending {
+			if key.Target == "cpa" {
+				waitingCPA[key.Hash] = true
+			}
+		}
+	}
+	backends, err := k.keyBackends(ctx)
+	if err != nil {
+		return err
+	}
+	if backends.pending != "" {
+		if (backends.pending == "cpr") == k.Relay.Active() {
+			return errors.New("当前后端的 Key 无法读取")
+		}
+		if difference == "" {
+			difference = strings.ToUpper(backends.pending) + " 暂不可用，仅核对当前后端"
+		}
+	}
+	if !backends.cpa {
+		// CPR supplies its own last-seen times. Missing CPA data must never
+		// be interpreted as an upstream revocation.
+		return k.verifyRelayInventory(ctx, backends, false, false)
 	}
 	active, err := k.Store.ActiveKeys(ctx)
 	if err != nil {
@@ -2329,7 +2379,7 @@ func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 	activeByHash := make(map[string]domain.APIKey, len(active))
 	activeHashes := make([]string, 0, len(active))
 	for _, v := range active {
-		if _, ok := set[v.Hash]; !ok {
+		if _, ok := backends.raw[v.Hash]; !ok && !waitingCPA[v.Hash] {
 			_ = k.Store.SetKeyStatus(ctx, v.Hash, "external_revoked")
 			_ = k.CPAMP.DeleteAlias(ctx, v.Hash)
 			_ = k.Store.DeleteModelTestResults(ctx, v.UserID)
@@ -2338,11 +2388,11 @@ func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 		activeByHash[v.Hash] = v
 		activeHashes = append(activeHashes, v.Hash)
 	}
-	if k.Relay != nil {
+	if backends.cpr {
 		// Verify both inventories without re-enabling or recreating externally revoked keys.
-		relayErr := k.checkRelayKeys(ctx, false, false)
+		relayErr := k.verifyRelayInventory(ctx, backends, false, false)
 		var drift *relayKeyDrift
-		if errors.As(relayErr, &drift) {
+		if difference == "" && errors.As(relayErr, &drift) {
 			difference = drift.Error()
 		}
 		defer func() {
@@ -2412,7 +2462,11 @@ func (k *Keys) ProcessJobs(ctx context.Context, retry time.Duration) error {
 			_ = k.Store.DeleteJob(ctx, job.ID)
 			continue
 		}
-		pending, e := k.Revoke(ctx, user)
+		expected := ""
+		if job.Action == "revoke" {
+			expected = job.KeyHash
+		}
+		pending, e := k.revokeKey(ctx, user, expected)
 		if e != nil || pending {
 			msg := "撤销尚未确认"
 			if e != nil {

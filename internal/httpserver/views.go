@@ -58,6 +58,9 @@ func (s *Server) keyView(u domain.User) webui.KeyView {
 		keys, listErr := s.Store.ListKeysByUser(contextBackground(), u.ID)
 		if listErr == nil && len(keys) > 0 {
 			latest := keys[len(keys)-1]
+			if target, _ := s.Store.PendingKeyTarget(contextBackground(), latest.Hash); target != "" {
+				v.SyncStatus, v.SyncStatusLabel = "pending", "待同步撤销"
+			}
 			if latest.Status == "external_revoked" {
 				v.Status, v.StatusLabel = latest.Status, keyStatusLabel(latest.Status)
 				v.Last4, v.CreatedAt, v.LastUsedAt = latest.LastFour, s.formatTime(latest.IssuedAt), s.formatTime(latest.LastSeenAt)
@@ -69,6 +72,9 @@ func (s *Server) keyView(u domain.User) webui.KeyView {
 	v.Status, v.StatusLabel = key.Status, keyStatusLabel(key.Status)
 	v.Last4, v.CreatedAt, v.LastUsedAt = key.LastFour, s.formatTime(key.IssuedAt), s.formatTime(key.LastSeenAt)
 	v.SyncStatus, v.SyncStatusLabel = key.Status, keyStatusLabel(key.Status)
+	if target, _ := s.Store.PendingKeyTarget(contextBackground(), key.Hash); target != "" {
+		v.SyncStatus, v.SyncStatusLabel = "pending", "待同步至 "+strings.ToUpper(target)
+	}
 	v.CanClaim = false
 	v.CanTest = key.Status == "active"
 	v.CanRevoke = key.Status == "active"
