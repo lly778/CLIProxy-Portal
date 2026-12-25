@@ -8,12 +8,14 @@ import (
 )
 
 type AGYUsage struct {
+	RelayPath                            string
 	Model, Requested, Effort, ResponseID string
 	Usage                                agy.Usage
 }
 
 func (s *Store) migrateAGY(ctx context.Context) error {
-	_, e := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS agy_requests (
+	_, e := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS relay_paths(timing_id TEXT PRIMARY KEY, endpoint TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS agy_requests (
  id INTEGER PRIMARY KEY AUTOINCREMENT,timing_id TEXT NOT NULL UNIQUE,user_id TEXT NOT NULL,key_hash TEXT NOT NULL,
  started_ms INTEGER NOT NULL,ended_ms INTEGER NOT NULL,model TEXT NOT NULL,requested_model TEXT NOT NULL,effort TEXT NOT NULL,
  response_id TEXT NOT NULL,status INTEGER NOT NULL,failed INTEGER NOT NULL,reason TEXT NOT NULL,duration_ms INTEGER NOT NULL,
@@ -58,6 +60,11 @@ func saveAGYUsage(ctx context.Context, tx *sql.Tx, row GatewayRequestTiming) err
 	n, _ := result.RowsAffected()
 	if n == 0 {
 		return nil
+	}
+	if v.RelayPath != "" {
+		if _, e = tx.ExecContext(ctx, "INSERT INTO relay_paths(timing_id,endpoint) VALUES(?,?)", row.ID, v.RelayPath); e != nil {
+			return e
+		}
 	}
 	success, failure, unknown := 0, 0, 0
 	if failed {
@@ -123,6 +130,7 @@ func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []stri
 }
 
 type AGYRequestRow struct {
+	RelayPath                                                         string
 	ID, At, Duration                                                  int64
 	TimingID, User, Key, Model, Requested, Effort, ResponseID, Reason string
 	Status                                                            int
@@ -148,7 +156,7 @@ func (s *Store) AGYRequestPage(ctx context.Context, from, to int64, hashes []str
 		return nil, 0, e
 	}
 	args = append(args, min(max(limit, 1), 5000))
-	rows, e := s.db.QueryContext(ctx, `SELECT id,timing_id,user_id,key_hash,started_ms,model,requested_model,effort,response_id,status,failed,reason,duration_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,usage_known FROM agy_requests`+where+` ORDER BY started_ms DESC,id DESC LIMIT ?`, args...)
+	rows, e := s.db.QueryContext(ctx, `SELECT id,timing_id,user_id,key_hash,started_ms,model,requested_model,effort,response_id,status,failed,reason,duration_ms,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,usage_known,COALESCE((SELECT endpoint FROM relay_paths p WHERE p.timing_id=agy_requests.timing_id),'') FROM agy_requests`+where+` ORDER BY started_ms DESC,id DESC LIMIT ?`, args...)
 	if e != nil {
 		return nil, 0, e
 	}
@@ -156,7 +164,7 @@ func (s *Store) AGYRequestPage(ctx context.Context, from, to int64, hashes []str
 	var out []AGYRequestRow
 	for rows.Next() {
 		var v AGYRequestRow
-		if e = rows.Scan(&v.ID, &v.TimingID, &v.User, &v.Key, &v.At, &v.Model, &v.Requested, &v.Effort, &v.ResponseID, &v.Status, &v.Failed, &v.Reason, &v.Duration, &v.Usage.Input, &v.Usage.Output, &v.Usage.Cache, &v.Usage.Reasoning, &v.Usage.Total, &v.Usage.Known); e != nil {
+		if e = rows.Scan(&v.ID, &v.TimingID, &v.User, &v.Key, &v.At, &v.Model, &v.Requested, &v.Effort, &v.ResponseID, &v.Status, &v.Failed, &v.Reason, &v.Duration, &v.Usage.Input, &v.Usage.Output, &v.Usage.Cache, &v.Usage.Reasoning, &v.Usage.Total, &v.Usage.Known, &v.RelayPath); e != nil {
 			return nil, 0, e
 		}
 		out = append(out, v)

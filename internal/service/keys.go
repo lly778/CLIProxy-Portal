@@ -19,11 +19,14 @@ import (
 	"cliproxy-portal/internal/agy"
 	"cliproxy-portal/internal/cpamp"
 	"cliproxy-portal/internal/domain"
+	"cliproxy-portal/internal/relay"
 	"cliproxy-portal/internal/security"
 	"cliproxy-portal/internal/store"
 )
 
 type Keys struct {
+	Relay               *relay.Remote
+	routeMu             sync.Mutex
 	AGY                 *agy.Client
 	Store               *store.Store
 	CPAMP               cpamp.API
@@ -254,6 +257,23 @@ func (k *Keys) runQuotaRefresh(client interface {
 			}
 		}
 	}
+	if k.Relay.Active() && selected["codex"] {
+		accounts, e := k.Relay.Accounts(ctx)
+		if e != nil {
+			k.finishQuotaRefresh(0, 1, "读取 CPR 账号失败")
+			return
+		}
+		for _, a := range accounts {
+			if a.Enabled {
+				agyAttempts++
+				if k.Relay.AccountAction(ctx, a.ID, "refresh") == nil {
+					agySucceeded++
+				}
+			}
+		}
+		k.finishQuotaRefresh(agySucceeded, agyAttempts-agySucceeded, fmt.Sprintf("已刷新 %d 个账号，%d 个失败", agySucceeded, agyAttempts-agySucceeded))
+		return
+	}
 	var files []cpamp.AuthFile
 	readFailed := 0
 	if selected["codex"] || selected["antigravity"] {
@@ -447,6 +467,8 @@ func (k *Keys) invalidateQuota() {
 }
 
 func (k *Keys) Issue(ctx context.Context, user domain.User) (string, domain.APIKey, error) {
+	k.routeMu.Lock()
+	defer k.routeMu.Unlock()
 	if user.Status != domain.StatusApproved {
 		return "", domain.APIKey{}, errors.New("账号尚未批准或已停用")
 	}
@@ -476,7 +498,24 @@ func (k *Keys) Issue(ctx context.Context, user domain.User) (string, domain.APIK
 		_ = k.CPAMP.RemoveAPIKey(ctx, secret)
 		return "", domain.APIKey{}, fmt.Errorf("写入 Key 别名失败: %w", err)
 	}
+	var added string
+	if k.Relay.Active() {
+		added, err = k.Relay.Register(ctx, secret, alias)
+		if err != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_ = k.CPAMP.RemoveAPIKey(cleanup, secret)
+			_ = k.CPAMP.DeleteAlias(cleanup, hash)
+			return "", domain.APIKey{}, err
+		}
+	}
 	if err = k.Store.SwapActiveKey(ctx, "", next); err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		ctx = cleanup
+		if added != "" {
+			_ = k.Relay.Delete(ctx, added)
+		}
 		_ = k.CPAMP.RemoveAPIKey(ctx, secret)
 		_ = k.CPAMP.DeleteAlias(ctx, hash)
 		return "", domain.APIKey{}, fmt.Errorf("保存 Key 状态失败: %w", err)
@@ -486,6 +525,8 @@ func (k *Keys) Issue(ctx context.Context, user domain.User) (string, domain.APIK
 }
 
 func (k *Keys) Revoke(ctx context.Context, user domain.User) (bool, error) {
+	k.routeMu.Lock()
+	defer k.routeMu.Unlock()
 	active, err := k.Store.ActiveKey(ctx, user.ID)
 	if err != nil {
 		if store.IsNotFound(err) {
@@ -502,6 +543,11 @@ func (k *Keys) Revoke(ctx context.Context, user domain.User) (bool, error) {
 			return false, nil
 		}
 		return true, err
+	}
+	if k.Relay != nil {
+		if err = k.removeRelayKey(ctx, raw); err != nil {
+			return true, err
+		}
 	}
 	if err = k.CPAMP.RemoveAPIKey(ctx, raw); err != nil {
 		return true, err
@@ -564,7 +610,7 @@ func (k *Keys) TestKey(ctx context.Context, userID string) ([]cpamp.Model, error
 	}
 	result, err := k.modelsWithAPIKey(ctx, raw)
 	if err != nil {
-		return nil, errors.New("Key 已存在，但 CPA 模型接口测试失败")
+		return nil, errors.New("Key 已存在，但当前模型接口测试失败")
 	}
 	return result.Data, nil
 }
@@ -1388,6 +1434,9 @@ func (k *Keys) readHiddenModelAliases(ctx context.Context) (map[string]bool, err
 // VisibleModels applies the same catalog policy to models read through CPAMP
 // as the public gateway applies to GET /v1/models.
 func (k *Keys) VisibleModels(ctx context.Context, models []cpamp.Model) ([]cpamp.Model, error) {
+	if k.Relay.Active() {
+		return models, nil
+	}
 	models = k.RestoreSchedulableModels(ctx, models)
 	hidden, err := k.HiddenModelAliases(ctx)
 	if err != nil {
@@ -1829,6 +1878,9 @@ func wildcardModelMatch(pattern, value string) bool {
 // UpstreamQuota returns the shared Codex account-pool quota windows without
 // exposing auth-file names, account labels, or provider credentials.
 func (k *Keys) UpstreamQuota(ctx context.Context) (UpstreamQuotaPool, error) {
+	if k.Relay.Active() {
+		return k.relayQuota(ctx)
+	}
 	if value, ok := k.cachedQuota(); ok {
 		return value, nil
 	}

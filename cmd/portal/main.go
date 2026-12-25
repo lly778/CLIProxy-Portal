@@ -22,6 +22,7 @@ import (
 	"cliproxy-portal/internal/cpamp"
 	"cliproxy-portal/internal/gateway"
 	"cliproxy-portal/internal/httpserver"
+	"cliproxy-portal/internal/relay"
 	"cliproxy-portal/internal/service"
 	"cliproxy-portal/internal/store"
 )
@@ -206,6 +207,23 @@ func serve(cfg config.Config, st *store.Store) error {
 	}
 	accounts := service.NewAccounts(st, secret)
 	keys := service.NewKeys(st, client)
+	enabled, err := st.RelayEnabled(context.Background())
+	if err != nil {
+		return err
+	}
+	endpoint := os.Getenv("PORTAL_RELAY_ENDPOINT")
+	if endpoint != "" && cfg.GatewayListenAddr != "" {
+		token, readErr := config.ReadTextSecret("/run/secrets/relay_admin")
+		if readErr != nil {
+			return fmt.Errorf("read relay configuration: %w", readErr)
+		}
+		keys.Relay, err = relay.Open(endpoint, token, enabled)
+		if err != nil {
+			return err
+		}
+	} else if enabled {
+		return errors.New("selected CPR gateway has no endpoint")
+	}
 	var embeddedErrors <-chan error
 	var closeEmbedded func()
 	if cfg.AGYBaseURL != "" {

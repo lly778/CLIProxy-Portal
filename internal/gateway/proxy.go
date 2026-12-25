@@ -66,6 +66,21 @@ func (g *Gateway) Handler() http.Handler {
 }
 
 func (g *Gateway) serveProtectedHTTP(w http.ResponseWriter, r *http.Request) {
+	// Snapshot once, before reading the body, so a live switch never moves an upload.
+	viaRelay := g.keys.Relay.Active()
+	target := g.upstream
+	if viaRelay {
+		u := g.keys.Relay.Target()
+		target = &u
+		if r.URL.Path == "/healthz" {
+			w.Write([]byte("ok"))
+			return
+		}
+		if !relayPath(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+	}
 	start, source, connection := requestStart(r)
 	isModelList := r.Method == http.MethodGet && r.URL.Path == "/v1/models"
 	var capture *requestCapture
@@ -127,30 +142,44 @@ func (g *Gateway) serveProtectedHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer r.Body.Close()
 	}
-	identityCleanup, identityErr := g.applyCodexIdentityCompatibility(r)
-	if identityCleanup != nil {
-		defer identityCleanup()
-	}
-	if identityErr != nil {
-		if idleWatch(r).expired() {
-			writeIdleTimeout(w, r)
+	var meter *relayMeter
+	if viaRelay {
+		raw := apiKey(r)
+		owner, err := g.store.KeyByHash(r.Context(), cpamp.HashAPIKey(raw))
+		if raw == "" || err != nil || owner.Status != "active" {
+			http.Error(w, "Invalid API key", 401)
 			return
 		}
 		if measurement != nil {
-			measurement.failure("preparation_failed", http.StatusBadGateway)
+			meter = newRelayMeter(r, measurement, capture)
+			defer meter.finish()
 		}
-		g.logger.Warn("gateway identity buffering failed", "path", r.URL.Path, "error_type", fmt.Sprintf("%T", identityErr))
-		if capture != nil {
-			capture.status = http.StatusBadGateway
-			capture.responseContentType = "text/plain; charset=utf-8"
-			_, _ = capture.response.Write([]byte("Bad Gateway\n"))
+	} else {
+		identityCleanup, identityErr := g.applyCodexIdentityCompatibility(r)
+		if identityCleanup != nil {
+			defer identityCleanup()
 		}
-		http.Error(w, "Bad Gateway", http.StatusBadGateway)
-		return
+		if identityErr != nil {
+			if idleWatch(r).expired() {
+				writeIdleTimeout(w, r)
+				return
+			}
+			if measurement != nil {
+				measurement.failure("preparation_failed", http.StatusBadGateway)
+			}
+			g.logger.Warn("gateway identity buffering failed", "path", r.URL.Path, "error_type", fmt.Sprintf("%T", identityErr))
+			if capture != nil {
+				capture.status = http.StatusBadGateway
+				capture.responseContentType = "text/plain; charset=utf-8"
+				_, _ = capture.response.Write([]byte("Bad Gateway\n"))
+			}
+			http.Error(w, "Bad Gateway", http.StatusBadGateway)
+			return
+		}
 	}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(out *httputil.ProxyRequest) {
-			out.SetURL(g.upstream)
+			out.SetURL(target)
 			out.Out.Host = out.In.Host
 			out.Out.URL.RawQuery = out.In.URL.RawQuery
 			// ReverseProxy removes these before Rewrite. Preserve client values
@@ -158,6 +187,16 @@ func (g *Gateway) serveProtectedHTTP(w http.ResponseWriter, r *http.Request) {
 			for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
 				if values, ok := out.In.Header[name]; ok {
 					out.Out.Header[name] = append([]string(nil), values...)
+				}
+			}
+			if viaRelay {
+				out.Out.Host = target.Host
+				out.Out.Header.Del("Cookie")
+				out.Out.Header.Del("X-Api-Key")
+				out.Out.Header.Del("X-Goog-Api-Key")
+				out.Out.Header.Set("Authorization", "Bearer "+apiKey(out.In))
+				if meter != nil {
+					out.Out.Header.Set("Accept-Encoding", "identity")
 				}
 			}
 			if isModelList {
@@ -175,14 +214,24 @@ func (g *Gateway) serveProtectedHTTP(w http.ResponseWriter, r *http.Request) {
 			if measurement != nil {
 				measurement.upstreamResponse(resp)
 			}
+			if viaRelay {
+				if meter != nil {
+					meter.observe(resp)
+				}
+			}
 			if isModelList && resp.StatusCode == http.StatusOK {
+				if viaRelay {
+					return g.mergeModelList(resp, true)
+				}
 				return g.filterModelList(resp)
 			}
 			if capture != nil {
 				capture.status = resp.StatusCode
 				capture.responseContentType = resp.Header.Get("Content-Type")
 				capture.responseContentEncoding = resp.Header.Get("Content-Encoding")
-				capture.cpaRequestID = cpaRequestID(resp.Header.Get("X-CPA-TRACE-ID"))
+				if !viaRelay {
+					capture.cpaRequestID = cpaRequestID(resp.Header.Get("X-CPA-TRACE-ID"))
+				}
 				resp.Body = &teeReadCloser{Reader: io.TeeReader(resp.Body, capture.response), Closer: resp.Body}
 			}
 			if measurement != nil && resp.Header.Get("Content-Encoding") == "" && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
@@ -495,6 +544,9 @@ func validCPAHex(part string) bool {
 }
 
 func (g *Gateway) filterModelList(resp *http.Response) error {
+	return g.mergeModelList(resp, false)
+}
+func (g *Gateway) mergeModelList(resp *http.Response, viaRelay bool) error {
 	if resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity" {
 		return errors.New("compressed model list cannot be filtered")
 	}
@@ -503,7 +555,10 @@ func (g *Gateway) filterModelList(resp *http.Response) error {
 	if err != nil || len(data) > modelListLimit {
 		return errors.New("model list exceeds filtering limit")
 	}
-	hidden, err := g.keys.HiddenModelAliases(resp.Request.Context())
+	var hidden map[string]bool
+	if !viaRelay {
+		hidden, err = g.keys.HiddenModelAliases(resp.Request.Context())
+	}
 	if err != nil {
 		return fmt.Errorf("read visible models: %w", err)
 	}
@@ -511,6 +566,11 @@ func (g *Gateway) filterModelList(resp *http.Response) error {
 		Data []json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil || payload.Data == nil {
+		// Codex uses a rich models envelope instead of the OpenAI data array.
+		if viaRelay {
+			resp.Body = io.NopCloser(bytes.NewReader(data))
+			return nil
+		}
 		return errors.New("invalid upstream model list")
 	}
 	filtered := make([]json.RawMessage, 0, len(payload.Data))
@@ -529,15 +589,17 @@ func (g *Gateway) filterModelList(resp *http.Response) error {
 	}
 	// Preserve original entries and their extension fields; only append models
 	// verified against CPA's current credential/registration snapshot.
-	for _, model := range g.keys.RestoreSchedulableModels(resp.Request.Context(), catalog)[len(catalog):] {
-		if hidden[strings.ToLower(strings.TrimSpace(model.ID))] {
-			continue
+	if !viaRelay {
+		for _, model := range g.keys.RestoreSchedulableModels(resp.Request.Context(), catalog)[len(catalog):] {
+			if hidden[strings.ToLower(strings.TrimSpace(model.ID))] {
+				continue
+			}
+			item, err := json.Marshal(model)
+			if err != nil {
+				return err
+			}
+			filtered = append(filtered, item)
 		}
-		item, err := json.Marshal(model)
-		if err != nil {
-			return err
-		}
-		filtered = append(filtered, item)
 	}
 	if g.AGY != nil {
 		owner, keyErr := g.store.KeyByHash(resp.Request.Context(), cpamp.HashAPIKey(apiKey(resp.Request)))

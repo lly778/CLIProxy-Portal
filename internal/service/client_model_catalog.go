@@ -29,6 +29,9 @@ func cloneClientCatalog(models []ClientCatalogModel) []ClientCatalogModel {
 // Merge static definitions, aliases and custom API models without filtering
 // exclusions, account state, quota or cooldown. Keep names and declared levels.
 func (k *Keys) readClientModelCatalog(ctx context.Context) ([]ClientCatalogModel, error) {
+	if k.Relay.Active() {
+		return k.relayCatalog(ctx)
+	}
 	ctx = cpamp.WithUpstreamReadCache(ctx)
 	channels, err := k.oauthChannels(ctx, true)
 	if err != nil {

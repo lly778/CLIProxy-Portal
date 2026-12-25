@@ -698,6 +698,14 @@ func (s *Server) adminRegistration(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminUpstreams(w http.ResponseWriter, r *http.Request) {
+	if s.Keys.Relay.Active() {
+		v := webui.AdminUpstreamsView{LayoutView: s.layout(currentUser(r), currentToken(r), "上游管理", "admin-upstreams"), Channel: "codex", HideChannel: true}
+		s.loadRelay(r, &v)
+		s.loadClientModelView(r, &v)
+		s.loadAGYView(r, &v)
+		_ = s.UI.Render(w, webui.PageAdminUpstreams, v)
+		return
+	}
 	r = r.WithContext(cpamp.WithUpstreamReadCache(r.Context()))
 	channel, ok := s.upstreamChannel(w, r)
 	if !ok {
@@ -763,6 +771,7 @@ func (s *Server) adminUpstreams(w http.ResponseWriter, r *http.Request) {
 	if message := r.URL.Query().Get("quota_msg"); message != "" {
 		v.QuotaRefreshMessage = message
 	}
+	s.loadRelay(r, &v)
 	_ = s.UI.Render(w, webui.PageAdminUpstreams, v)
 }
 

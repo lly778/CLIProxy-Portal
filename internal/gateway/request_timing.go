@@ -13,6 +13,7 @@ import (
 )
 
 type requestMeasurement struct {
+	requestedModel     string
 	mu                 sync.Mutex
 	row                store.GatewayRequestTiming
 	modelResponseStart bool

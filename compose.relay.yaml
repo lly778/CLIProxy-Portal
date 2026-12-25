@@ -1,0 +1,6 @@
+services:
+  cliproxy-portal:
+    environment:
+      PORTAL_RELAY_ENDPOINT: "${PORTAL_RELAY_ENDPOINT:-http://host.docker.internal:8080}"
+    volumes:
+      - ./secrets/cpr_admin_key:/run/secrets/relay_admin:ro

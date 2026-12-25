@@ -265,7 +265,7 @@ func (k *Keys) fetchUsageSource(ctx context.Context, req cpamp.AnalyticsRequest)
 			}
 		}
 	}
-	if err == nil && k.AGY != nil {
+	if err == nil && (k.AGY != nil || k.Relay != nil) {
 		value.AGYSource, err = k.readAGYUsage(ctx, req)
 	}
 	return value, err

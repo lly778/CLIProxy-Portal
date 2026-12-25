@@ -299,16 +299,22 @@ func (s *Server) cpaUpstreamHealthView(ctx context.Context) webui.HealthCheckVie
 		return v
 	}
 	start := time.Now()
-	endpoint, err := cpaProbeURL(s.Cfg.CPAUpstreamURL)
+	target := s.Cfg.CPAUpstreamURL
+	if s.Keys != nil && s.Keys.Relay.Active() {
+		u := s.Keys.Relay.Target()
+		target = u.String()
+		v.Component = "CPR 上游"
+	}
+	endpoint, err := cpaProbeURL(target)
 	var status int
 	if err == nil {
 		status, err = probeModelList(ctx, endpoint)
 	}
 	v.Latency = time.Since(start).Round(time.Millisecond).String()
 	if err == nil && status >= 200 && status < 500 && status != http.StatusNotFound {
-		v.Status, v.StatusLabel, v.Metric, v.Message = "healthy", "正常", "服务可用", "CPA 模型接口可达"
+		v.Status, v.StatusLabel, v.Metric, v.Message = "healthy", "正常", "服务可用", strings.TrimSuffix(v.Component, " 上游")+" 模型接口可达"
 	} else {
-		v.Status, v.StatusLabel, v.Metric, v.Message = "error", "异常", "需检查", "CPA 模型接口不可达"
+		v.Status, v.StatusLabel, v.Metric, v.Message = "error", "异常", "需检查", strings.TrimSuffix(v.Component, " 上游")+" 模型接口不可达"
 	}
 	return v
 }

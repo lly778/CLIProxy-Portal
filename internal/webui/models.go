@@ -559,7 +559,21 @@ type UpstreamAccountQuotaView struct {
 	ResetAt          string
 }
 
+type RelayAccount struct {
+	ID, Label, Provider, Status string
+	Enabled                     bool
+	Windows                     []string
+}
+type RelayPanel struct {
+	Active, Ready, KeysKnown bool
+	Error, Notice, Mapping   string
+	Revision                 int64
+	Profiles                 map[string]string
+	Accounts                 []RelayAccount
+	Keys, Enabled            int
+}
 type AdminUpstreamsView struct {
+	Relay                *RelayPanel
 	QuotaRefreshLabel    string
 	QuotaRefreshMessage  string
 	QuotaRefreshKind     string

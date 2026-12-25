@@ -8,15 +8,15 @@ import (
 // Tracker reads the small normalized response envelope while forwarding bytes.
 // It does not retain prompts or complete responses and has a bounded line size.
 type Tracker struct {
-	line                []byte
-	jsonBody            []byte
-	Stream              bool
-	Usage               Usage
-	ResponseID, Failure string
-	Effort              string
-	Completed           bool
-	ModelStarted        bool
-	Invalid             bool
+	line                       []byte
+	jsonBody                   []byte
+	Stream                     bool
+	Usage                      Usage
+	ResponseID, Failure, Model string
+	Effort                     string
+	Completed                  bool
+	ModelStarted               bool
+	Invalid                    bool
 }
 
 func (t *Tracker) Feed(p []byte) {
@@ -61,6 +61,9 @@ func (t *Tracker) Feed(p []byte) {
 				if f.Delta != "" || f.Type == "response.output_item.added" && f.Item.Type != "" && f.Item.Type != "message" && f.Item.Type != "reasoning" {
 					t.ModelStarted = true
 				}
+				if f.Type == "" && bytes.Contains(t.line, []byte(`"usage"`)) {
+					t.read(t.line[6:])
+				}
 				if f.Type == "response.completed" || f.Type == "response.failed" {
 					t.ModelStarted = true
 					t.read(f.Response)
@@ -80,12 +83,21 @@ func (t *Tracker) Finish() {
 }
 func (t *Tracker) read(b []byte) {
 	var r struct {
+		Model     string `json:"model"`
 		ID        string `json:"id"`
 		Status    string `json:"status"`
 		Reasoning struct {
 			Effort string `json:"effort"`
 		} `json:"reasoning"`
 		Usage *struct {
+			Prompt        int64 `json:"prompt_tokens"`
+			Completion    int64 `json:"completion_tokens"`
+			PromptDetails struct {
+				Cache int64 `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
+			CompletionDetails struct {
+				Reasoning int64 `json:"reasoning_tokens"`
+			} `json:"completion_tokens_details"`
 			Input  int64 `json:"input_tokens"`
 			Output int64 `json:"output_tokens"`
 			Total  int64 `json:"total_tokens"`
@@ -103,6 +115,7 @@ func (t *Tracker) read(b []byte) {
 	if json.Unmarshal(b, &r) != nil {
 		return
 	}
+	t.Model = r.Model
 	t.ResponseID = r.ID
 	t.Effort = r.Reasoning.Effort
 	t.Completed = r.Status == "completed"
@@ -117,6 +130,12 @@ func (t *Tracker) read(b []byte) {
 	}
 	if r.Usage != nil {
 		v := r.Usage
+		if v.Prompt > 0 || v.Completion > 0 {
+			v.Input = v.Prompt
+			v.Output = v.Completion
+			v.In.Cache = v.PromptDetails.Cache
+			v.Out.Reasoning = v.CompletionDetails.Reasoning
+		}
 		if v.Input >= 0 && v.Output >= 0 && v.Total >= 0 {
 			t.Usage = Usage{Input: v.Input, Output: v.Output, Total: v.Total, Cache: max(0, v.In.Cache), Reasoning: max(0, v.Out.Reasoning), Known: true}
 		}

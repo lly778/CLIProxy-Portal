@@ -136,6 +136,9 @@ func (k *Keys) UpstreamQuotas(ctx context.Context) []UpstreamQuotaPool {
 	if pool, _ := k.UpstreamQuota(ctx); pool.TotalAccounts > 0 {
 		pools = append([]UpstreamQuotaPool{pool}, pools...)
 	}
+	if k.Relay.Active() {
+		return pools
+	}
 	_, ok := k.CPAMP.(interface {
 		ListAuthFiles(context.Context) ([]cpamp.AuthFile, error)
 	})

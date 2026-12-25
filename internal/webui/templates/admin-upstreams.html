@@ -1,13 +1,14 @@
 {{define "content"}}
 <div>
-<div class="page-head upstream-page-head"><div><span class="eyebrow">管理中心</span><h1>上游管理</h1><p class="muted">管理上游凭证、模型启停及用户侧别名。已在 CPA 配置的第三方模型可一起设置。</p></div><div class="filter-inline upstream-header-actions"><form method="post" action="/admin/upstreams/refresh" class="inline-form" data-upstream-config-refresh><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="channel" value="{{.Channel}}"><button class="button secondary" type="submit">刷新配置</button></form><form method="post" action="/quota/refresh" class="inline-form" data-upstream-quota-refresh data-refresh-running="{{.QuotaRefreshRunning}}" data-refresh-next="{{.QuotaRefreshNext}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="next" value="/admin/upstreams"><button class="button secondary" type="submit" {{if .QuotaRefreshDisabled}}disabled{{end}}>{{.QuotaRefreshLabel}}</button></form></div></div>
+<div class="page-head upstream-page-head"><div><span class="eyebrow">管理中心</span><h1>上游管理</h1><p class="muted">管理上游凭证、模型启停及用户侧别名。</p></div>{{if not (and .Relay .Relay.Active)}}<div class="filter-inline upstream-header-actions"><form method="post" action="/admin/upstreams/refresh" class="inline-form" data-upstream-config-refresh><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="channel" value="{{.Channel}}"><button class="button secondary" type="submit">刷新配置</button></form><form method="post" action="/quota/refresh" class="inline-form" data-upstream-quota-refresh data-refresh-running="{{.QuotaRefreshRunning}}" data-refresh-next="{{.QuotaRefreshNext}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="next" value="/admin/upstreams"><button class="button secondary" type="submit" {{if .QuotaRefreshDisabled}}disabled{{end}}>{{.QuotaRefreshLabel}}</button></form></div>{{end}}</div>
+{{if .Relay}}{{template "relay-panel" .}}{{end}}
 <div class="alert {{.QuotaRefreshKind}}" role="status" aria-live="polite" data-upstream-quota-refresh-status data-refresh-kind="{{.QuotaRefreshKind}}" {{if not .QuotaRefreshMessage}}hidden{{end}}>{{.QuotaRefreshMessage}}</div>
 <script src="/static/upstream-quota-refresh.js?v={{assetVersion "upstream-quota-refresh.js"}}" defer></script>
 {{if .ChannelPanels}}{{range .ChannelPanels}}
 {{if and (ne .Channel "agy") (not .HideChannel)}}<div class="section-gap">{{template "upstream-credentials" .}}</div>{{end}}
 {{end}}{{else}}{{if and (ne .Channel "agy") (not .HideChannel)}}<div class="section-gap">{{template "upstream-credentials" .}}</div>{{end}}{{end}}
 {{template "agy-settings" .}}
-{{template "upstream-presets" .}}
+{{if not (and .Relay .Relay.Active)}}{{template "upstream-presets" .}}{{end}}
 {{template "client-model-settings" .}}
 </div>
 {{end}}
@@ -156,3 +157,55 @@
 {{end}}{{end}}
 
 {{define "upstream-account-quota-row"}}<div class="upstream-account-quota"><div class="upstream-quota-heading"><span class="badge neutral">{{.Label}}</span><strong>{{.RemainingPercent}}%</strong>{{if .Plan}}<small class="muted">{{.Plan}}</small>{{end}}</div><div class="quota-progress {{.StatusClass}}" role="progressbar" aria-label="{{.Label}}额度剩余" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.RemainingPercent}}"><span style="width:{{.RemainingPercent}}%"></span></div><small class="muted">重置 {{.ResetAt}}</small></div>{{end}}
+
+{{define "relay-panel"}}
+<section class="card upstream-card section-gap" id="relay">
+{{with .Relay}}
+  <div class="section-head compact upstream-credentials-head">
+    <div><h2>接入后端 <span class="badge success">{{if .Active}}CPR{{else}}CPA / CPAMP{{end}}</span></h2>
+    <p class="muted small">切换后新请求立即生效，进行中的请求和 AGY 路由不变。</p></div>
+    <form method="post" action="/admin/relay">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      {{if .Active}}<button class="button primary" name="action" value="cpa">切回 CPA / CPAMP</button>
+      {{else}}<button class="button primary" name="action" value="cpr">切换到 CPR</button>{{end}}
+    </form>
+  </div>
+  {{if .Notice}}<div class="alert success" role="status">{{.Notice}}</div>{{end}}
+  {{if .Error}}<div class="alert danger" role="alert">{{.Error}}</div>{{end}}
+  {{if and (not .Ready) (not .Error)}}<p class="alert warning">CPR 暂无可用上游账号，请先在 CPR 管理页添加并启用账号。</p>{{end}}
+  <div class="section-head compact">
+    <div><strong>codex-proxy-rs</strong><p class="muted small">上游账号 {{len .Accounts}} 个{{if .KeysKnown}} · 客户端 Key {{.Keys}} 个，已启用 {{.Enabled}} 个{{end}}</p></div>
+    <form method="post" action="/admin/relay"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button class="button secondary" name="action" value="sync">同步缺失的 Key 到 CPR</button></form>
+  </div>
+  {{range .Accounts}}
+    <article class="upstream-row">
+      <div class="upstream-main"><strong>{{.Label}}</strong><span class="muted small">{{.Provider}} · {{.Status}}</span></div>
+      <div>{{range .Windows}}<p class="muted small">{{.}}</p>{{else}}<span class="muted small">暂无额度数据</span>{{end}}</div>
+      <form class="button-row" method="post" action="/admin/relay">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="id" value="{{.ID}}">
+        <button class="button secondary" name="action" value="refresh">刷新额度</button>
+        {{if .Enabled}}<button class="button danger-outline" name="action" value="disable">停用</button>{{else}}<button class="button secondary" name="action" value="enable">启用</button>{{end}}
+      </form>
+    </article>
+  {{end}}
+  {{if .Mapping}}
+  <details class="section-gap">
+    <summary>CPR 模型映射与提供商配置</summary>
+    <p class="muted small">按 JSON 格式编辑。模型映射的键为客户端名称，值为上游模型名。切换到 CPR 后，可在下方「客户端模型同步」设置默认思考强度。</p>
+    <form method="post" action="/admin/relay">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="revision" value="{{.Revision}}">
+      <label>模型映射<textarea name="content" rows="5" spellcheck="false" required>{{.Mapping}}</textarea></label>
+      <button class="button secondary" name="action" value="settings">保存模型映射</button>
+    </form>
+    {{range $provider,$content := .Profiles}}
+    <form method="post" action="/admin/relay" class="section-gap">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="revision" value="{{$.Relay.Revision}}"><input type="hidden" name="provider" value="{{$provider}}">
+      <label>{{$provider}} 请求配置<textarea name="content" rows="8" spellcheck="false" required>{{$content}}</textarea></label>
+      <button class="button secondary" name="action" value="settings">保存 {{$provider}} 配置</button>
+    </form>
+    {{end}}
+  </details>
+  {{end}}
+{{end}}
+</section>
+{{end}}

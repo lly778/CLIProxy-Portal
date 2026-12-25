@@ -61,6 +61,9 @@ func (k *Keys) upstreamRegisteredModels(ctx context.Context, file cpamp.AuthFile
 }
 
 func (k *Keys) modelsWithAPIKey(ctx context.Context, key string) (cpamp.ModelListResponse, error) {
+	if k.Relay.Active() {
+		return k.Relay.Models(ctx, key)
+	}
 	reader, ok := k.CPAMP.(interface {
 		ListModelsWithAPIKey(context.Context, string) (cpamp.ModelListResponse, error)
 	})

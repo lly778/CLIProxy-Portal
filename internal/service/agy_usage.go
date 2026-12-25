@@ -130,7 +130,7 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 			value.Timeline = append(value.Timeline, v)
 		}
 		if unknown > 0 {
-			value.AGYUsageNote = "部分 AGY 调用未提供 Token，用量可能不完整。"
+			value.AGYUsageNote = "部分网关调用未提供 Token，用量可能不完整。"
 		}
 	}
 	if req.Include.EventsPage != nil && req.Include.EventsPage.BeforeMS == nil {
@@ -146,6 +146,13 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 			latency := r.Duration
 			known := r.Usage.Known
 			e := cpamp.EventRow{PortalTimingID: r.TimingID, PortalUserID: r.User, PortalUsageKnown: &known, RequestID: "agy:" + r.TimingID, EventHash: "agy:" + r.TimingID, TimestampMS: r.At, APIKeyHash: r.Key, Model: r.Model, RequestedModel: r.Requested, ResolvedModel: r.Model, ResponseModel: r.Model, Source: "agy", Endpoint: "/v1/responses", Path: "/v1/responses", Method: "POST", ReasoningEffort: r.Effort, InputTokens: r.Usage.Input, OutputTokens: r.Usage.Output, CacheReadTokens: r.Usage.Cache, ReasoningTokens: r.Usage.Reasoning, TotalTokens: r.Usage.Total, LatencyMS: &latency, Failed: r.Failed, FailSummary: r.Reason}
+			if r.RelayPath != "" {
+				e.RequestID = "cpr:" + r.TimingID
+				e.EventHash = e.RequestID
+				e.Source = "cpr"
+				e.Endpoint = r.RelayPath
+				e.Path = r.RelayPath
+			}
 			if r.Status >= 400 {
 				code := int64(r.Status)
 				e.FailStatusCode = &code

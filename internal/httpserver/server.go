@@ -123,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/approvals/{id}/{action}", s.withAdmin(s.adminApprovalAction))
 	mux.HandleFunc("GET /admin/approvals", s.withAdmin(s.adminApprovals))
 	mux.HandleFunc("GET /admin/admins", s.withAdmin(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	mux.HandleFunc("POST /admin/relay", s.withAdmin(s.adminRelay))
 	mux.HandleFunc("GET /admin/upstreams", s.withAdmin(s.adminUpstreams))
 	mux.HandleFunc("POST /admin/upstreams/agy/account/login", s.withAdmin(s.adminAGYAccountStart))
 	mux.HandleFunc("POST /admin/upstreams/agy/account/finish", s.withAdmin(s.adminAGYAccountFinish))

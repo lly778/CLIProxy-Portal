@@ -79,6 +79,9 @@ func (g *Gateway) routeAGY(w http.ResponseWriter, r *http.Request, m *requestMea
 	}
 	_, matched := settings.Resolve(header.Model)
 	if !strings.HasPrefix(header.Model, agy.Prefix) && !matched {
+		if m != nil {
+			m.requestedModel = header.Model
+		}
 		return false
 	}
 	defer r.Body.Close()
