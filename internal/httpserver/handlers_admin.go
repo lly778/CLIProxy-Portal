@@ -13,11 +13,9 @@ import (
 	"time"
 
 	"cliproxy-portal/internal/cpamp"
-	"cliproxy-portal/internal/cpr"
 	"cliproxy-portal/internal/domain"
 	"cliproxy-portal/internal/security"
 	"cliproxy-portal/internal/service"
-	"cliproxy-portal/internal/store"
 	"cliproxy-portal/internal/webui"
 )
 
@@ -700,19 +698,6 @@ func (s *Server) adminRegistration(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminUpstreams(w http.ResponseWriter, r *http.Request) {
-	backend, backendErr := s.Store.IntegrationBackend(r.Context())
-	if backendErr != nil {
-		backend = store.IntegrationBackendCPAMP
-	}
-	if backend == store.IntegrationBackendCPR {
-		if s.CPR == nil {
-			s.errorPage(w, r, http.StatusServiceUnavailable, "codex-proxy-rs 尚未配置", nil)
-			return
-		}
-		v := s.adminCPRView(r)
-		_ = s.UI.Render(w, webui.PageAdminUpstreams, v)
-		return
-	}
 	r = r.WithContext(cpamp.WithUpstreamReadCache(r.Context()))
 	channel, ok := s.upstreamChannel(w, r)
 	if !ok {
@@ -726,8 +711,6 @@ func (s *Server) adminUpstreams(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(s.Store.WithUpstreamPageSettings(r.Context()))
 	layout := s.layout(currentUser(r), currentToken(r), "上游管理", "admin-upstreams")
 	v := s.adminUpstreamChannelView(r, channel, layout, true)
-	v.IntegrationBackend = store.IntegrationBackendCPAMP
-	v.IntegrationBackendLabel = "CPA / CPAMP"
 	s.loadClientModelView(r, &v)
 	s.loadAGYView(r, &v)
 	s.loadOAuthPresetViews(r, &v)
@@ -781,287 +764,6 @@ func (s *Server) adminUpstreams(w http.ResponseWriter, r *http.Request) {
 		v.QuotaRefreshMessage = message
 	}
 	_ = s.UI.Render(w, webui.PageAdminUpstreams, v)
-}
-
-func (s *Server) adminCPRView(r *http.Request) webui.AdminUpstreamsView {
-	layout := s.layout(currentUser(r), currentToken(r), "上游管理", "admin-upstreams")
-	externalURL := s.Cfg.CPRExternalURL
-	if externalURL == "" {
-		externalURL = s.Cfg.CPRBaseURL
-	}
-	v := webui.AdminUpstreamsView{LayoutView: layout, Channel: "cpr", ChannelLabel: "codex-proxy-rs", IntegrationBackend: store.IntegrationBackendCPR, IntegrationBackendLabel: "codex-proxy-rs", CPR: &webui.CPRView{BaseURL: externalURL}}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-	accounts, accountErr := s.CPR.ListAccounts(ctx)
-	if accountErr != nil {
-		v.CPR.Error = "CPR 账号列表暂时不可用"
-		s.Logger.Warn("list CPR accounts", "error", accountErr)
-	} else {
-		for _, account := range accounts.Items {
-			row := webui.CPRAccountView{ID: account.ID, Name: account.Name, Email: account.Email, Provider: account.Provider, Status: account.Status, Enabled: account.Enabled}
-			row.StatusLabel = "已启用"
-			if !account.Enabled {
-				row.StatusLabel = "已停用"
-			}
-			for _, q := range account.Quota.Windows {
-				percent := 0
-				if q.RemainingPercent != nil {
-					percent = int(*q.RemainingPercent + 0.5)
-				} else if q.UsedPercent != nil {
-					percent = int(100 - *q.UsedPercent + 0.5)
-				}
-				statusClass := "success"
-				if percent < 20 {
-					statusClass = "danger"
-				} else if percent < 50 {
-					statusClass = "warning"
-				}
-				reset := q.ResetAtDisplay
-				if reset == "" {
-					reset = q.ResetAt
-				}
-				row.Quotas = append(row.Quotas, webui.UpstreamAccountQuotaView{Label: firstNonEmpty(q.Label, q.WindowLabel, q.Key), RemainingPercent: percent, StatusClass: statusClass, ResetAt: reset})
-			}
-			v.CPR.Accounts = append(v.CPR.Accounts, row)
-		}
-	}
-	keys, keyErr := s.CPR.ListClientKeys(ctx)
-	if keyErr != nil {
-		if v.CPR.Error == "" {
-			v.CPR.Error = "CPR 客户端 Key 列表暂时不可用"
-		}
-		s.Logger.Warn("list CPR client keys", "error", keyErr)
-	} else {
-		v.CPR.TotalKeys = keys.Total
-		for _, key := range keys.Items {
-			v.CPR.Keys = append(v.CPR.Keys, webui.CPRKeyView{ID: key.ID, Name: key.Name, Label: key.Label, Prefix: key.Prefix, Enabled: key.Enabled, LastUsed: key.LastUsedAt})
-		}
-	}
-	settings, settingsErr := s.CPR.GetRuntimeSettings(ctx)
-	if settingsErr != nil {
-		v.CPR.SettingsError = "CPR 模型与提供商配置暂时不可用"
-		s.Logger.Warn("get CPR runtime settings", "error", settingsErr)
-	} else {
-		v.CPR.SettingsRevision = settings.ConfigRevision
-		v.CPR.RotationStrategy = settings.RotationStrategy
-		for requested, upstream := range settings.ModelMappings {
-			v.CPR.ModelMappings = append(v.CPR.ModelMappings, webui.CPRModelMappingView{Requested: requested, Upstream: upstream})
-		}
-		sort.Slice(v.CPR.ModelMappings, func(i, j int) bool { return v.CPR.ModelMappings[i].Requested < v.CPR.ModelMappings[j].Requested })
-		for provider, profile := range settings.ProviderRequestProfiles {
-			data, marshalErr := json.Marshal(profile)
-			if marshalErr != nil {
-				continue
-			}
-			v.CPR.ProviderProfiles = append(v.CPR.ProviderProfiles, webui.CPRProviderProfileView{Provider: provider, JSON: string(data)})
-		}
-		sort.Slice(v.CPR.ProviderProfiles, func(i, j int) bool { return v.CPR.ProviderProfiles[i].Provider < v.CPR.ProviderProfiles[j].Provider })
-	}
-	s.loadClientModelView(r, &v)
-	return v
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return "额度"
-}
-
-func (s *Server) adminIntegrationBackend(w http.ResponseWriter, r *http.Request) {
-	if !s.verifyCSRF(r) {
-		s.errorPage(w, r, http.StatusForbidden, "请求已失效", nil)
-		return
-	}
-	backend := strings.ToLower(strings.TrimSpace(r.FormValue("backend")))
-	if backend != store.IntegrationBackendCPAMP && backend != store.IntegrationBackendCPR {
-		s.errorPage(w, r, http.StatusBadRequest, "接入后端无效", nil)
-		return
-	}
-	if backend == store.IntegrationBackendCPR && s.CPR == nil {
-		s.errorPage(w, r, http.StatusServiceUnavailable, "codex-proxy-rs 尚未配置", nil)
-		return
-	}
-	if err := s.switchIntegrationBackend(r.Context(), backend); err != nil {
-		s.errorPage(w, r, http.StatusBadGateway, "切换接入后端失败", err)
-		return
-	}
-	s.audit(r, currentUser(r), "integration.backend.change", backend, "门户上游接入后端")
-	http.Redirect(w, r, "/admin/upstreams?msg="+url.QueryEscape("已立即切换到 "+map[string]string{store.IntegrationBackendCPAMP: "CPA / CPAMP", store.IntegrationBackendCPR: "codex-proxy-rs"}[backend]), http.StatusSeeOther)
-}
-
-func (s *Server) switchIntegrationBackend(ctx context.Context, backend string) error {
-	s.backendMu.Lock()
-	defer s.backendMu.Unlock()
-	if s.Keys == nil {
-		return errors.New("门户 Key 服务未初始化")
-	}
-	current, currentErr := s.Store.IntegrationBackend(ctx)
-	if currentErr != nil {
-		current = store.IntegrationBackendCPAMP
-	}
-	upstream := s.Cfg.CPAUpstreamURL
-	var api cpamp.API = s.CPAMP
-	if backend == store.IntegrationBackendCPR {
-		if s.CPR == nil {
-			return errors.New("codex-proxy-rs 尚未配置")
-		}
-		upstream = s.Cfg.CPRBaseURL
-		api = cpr.NewAdapter(s.CPR)
-	}
-	if api == nil {
-		return errors.New("目标接入后端未初始化")
-	}
-	if s.Gateway != nil {
-		if err := s.Gateway.SetUpstream(upstream); err != nil {
-			return err
-		}
-	}
-	if err := s.Store.SetIntegrationBackend(ctx, backend); err != nil {
-		if s.Gateway != nil {
-			rollback := s.Cfg.CPAUpstreamURL
-			if current == store.IntegrationBackendCPR {
-				rollback = s.Cfg.CPRBaseURL
-			}
-			_ = s.Gateway.SetUpstream(rollback)
-		}
-		return err
-	}
-	s.Keys.CPAMP = api
-	s.Keys.InvalidateUpstreamReadCache()
-	return nil
-}
-
-func (s *Server) adminCPRAccountStatus(w http.ResponseWriter, r *http.Request) {
-	if !s.verifyCSRF(r) {
-		s.errorPage(w, r, http.StatusForbidden, "请求已失效", nil)
-		return
-	}
-	if s.CPR == nil {
-		s.errorPage(w, r, http.StatusServiceUnavailable, "codex-proxy-rs 尚未配置", nil)
-		return
-	}
-	enabled := r.FormValue("enabled") == "true"
-	if err := s.CPR.SetAccountEnabled(r.Context(), r.PathValue("id"), enabled); err != nil {
-		s.errorPage(w, r, http.StatusBadGateway, "更新 CPR 账号失败", err)
-		return
-	}
-	s.audit(r, currentUser(r), "cpr.account.status", r.PathValue("id"), strconv.FormatBool(enabled))
-	http.Redirect(w, r, "/admin/upstreams?msg="+url.QueryEscape("CPR 账号状态已更新"), http.StatusSeeOther)
-}
-
-func (s *Server) adminCPRAccountQuota(w http.ResponseWriter, r *http.Request) {
-	if !s.verifyCSRF(r) {
-		s.errorPage(w, r, http.StatusForbidden, "请求已失效", nil)
-		return
-	}
-	if s.CPR == nil {
-		s.errorPage(w, r, http.StatusServiceUnavailable, "codex-proxy-rs 尚未配置", nil)
-		return
-	}
-	if _, err := s.CPR.RefreshAccountQuota(r.Context(), r.PathValue("id")); err != nil {
-		s.errorPage(w, r, http.StatusBadGateway, "刷新 CPR 额度失败", err)
-		return
-	}
-	http.Redirect(w, r, "/admin/upstreams?msg="+url.QueryEscape("CPR 额度已刷新"), http.StatusSeeOther)
-}
-
-func (s *Server) adminCPRKeyStatus(w http.ResponseWriter, r *http.Request) {
-	if !s.verifyCSRF(r) {
-		s.errorPage(w, r, http.StatusForbidden, "请求已失效", nil)
-		return
-	}
-	if s.CPR == nil {
-		s.errorPage(w, r, http.StatusServiceUnavailable, "codex-proxy-rs 尚未配置", nil)
-		return
-	}
-	enabled := r.FormValue("enabled") == "true"
-	if err := s.CPR.SetClientKeyEnabled(r.Context(), r.PathValue("id"), enabled); err != nil {
-		s.errorPage(w, r, http.StatusBadGateway, "更新 CPR Key 状态失败", err)
-		return
-	}
-	s.audit(r, currentUser(r), "cpr.client_key.status", r.PathValue("id"), strconv.FormatBool(enabled))
-	http.Redirect(w, r, "/admin/upstreams?msg="+url.QueryEscape("CPR Key 状态已更新"), http.StatusSeeOther)
-}
-
-func (s *Server) adminCPRSettings(w http.ResponseWriter, r *http.Request) {
-	if !s.verifyCSRF(r) {
-		s.errorPage(w, r, http.StatusForbidden, "请求已失效", nil)
-		return
-	}
-	if s.CPR == nil {
-		s.errorPage(w, r, http.StatusServiceUnavailable, "codex-proxy-rs 尚未配置", nil)
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
-	if err := r.ParseForm(); err != nil {
-		s.errorPage(w, r, http.StatusBadRequest, "CPR 配置表单无效或过大", nil)
-		return
-	}
-	settings, err := s.CPR.GetRuntimeSettings(r.Context())
-	if err != nil {
-		s.errorPage(w, r, http.StatusBadGateway, "读取 CPR 配置失败，未保存", err)
-		return
-	}
-	mappings := map[string]string{}
-	requested := r.PostForm["model_requested"]
-	upstream := r.PostForm["model_upstream"]
-	if len(requested) != len(upstream) {
-		s.errorPage(w, r, http.StatusBadRequest, "模型映射表单不完整", nil)
-		return
-	}
-	for i := range requested {
-		key, value := strings.TrimSpace(requested[i]), strings.TrimSpace(upstream[i])
-		if key == "" && value == "" {
-			continue
-		}
-		if !domain.ValidClientModelID(key) || !domain.ValidClientModelID(value) {
-			s.errorPage(w, r, http.StatusBadRequest, "模型映射名称无效", nil)
-			return
-		}
-		if _, exists := mappings[key]; exists {
-			s.errorPage(w, r, http.StatusBadRequest, "模型映射重复", nil)
-			return
-		}
-		mappings[key] = value
-	}
-	profiles := map[string]map[string]any{}
-	providers := r.PostForm["provider_name"]
-	profileJSON := r.PostForm["provider_json"]
-	if len(providers) != len(profileJSON) {
-		s.errorPage(w, r, http.StatusBadRequest, "提供商配置表单不完整", nil)
-		return
-	}
-	for i := range providers {
-		provider := strings.TrimSpace(providers[i])
-		text := strings.TrimSpace(profileJSON[i])
-		if provider == "" && text == "" {
-			continue
-		}
-		if !domain.ValidClientModelID(provider) {
-			s.errorPage(w, r, http.StatusBadRequest, "提供商名称无效", nil)
-			return
-		}
-		if text == "" {
-			continue
-		}
-		var profile map[string]any
-		if err := json.Unmarshal([]byte(text), &profile); err != nil || profile == nil {
-			s.errorPage(w, r, http.StatusBadRequest, "提供商配置必须是 JSON 对象", nil)
-			return
-		}
-		profiles[provider] = profile
-	}
-	settings.SetModelMappings(mappings)
-	settings.SetProviderRequestProfiles(profiles)
-	if err := s.CPR.UpdateRuntimeSettings(r.Context(), settings); err != nil {
-		s.errorPage(w, r, http.StatusBadGateway, "保存 CPR 配置失败", err)
-		return
-	}
-	s.audit(r, currentUser(r), "cpr.settings.update", "runtime", fmt.Sprintf("%d 个模型映射，%d 个提供商配置", len(mappings), len(profiles)))
-	http.Redirect(w, r, "/admin/upstreams?msg="+url.QueryEscape("CPR 模型映射与提供商配置已保存"), http.StatusSeeOther)
 }
 
 func (s *Server) compatibleModelPanels(r *http.Request) []webui.AdminUpstreamsView {
@@ -1347,18 +1049,6 @@ func (s *Server) adminUpstreamStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) adminRequests(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	u := currentUser(r)
-	if backend, err := s.Store.IntegrationBackend(r.Context()); err == nil && backend == store.IntegrationBackendCPR && s.CPR != nil {
-		now := time.Now().UTC()
-		events, usageErr := s.CPR.UsageEvents(r.Context(), now.AddDate(-10, 0, 0), now, 100)
-		v := webui.AdminRequestsView{LayoutView: s.layout(u, currentToken(r), "全局日志", "admin-requests"), Shown: strconv.Itoa(len(events.Items)), Total: compactNumber(events.TotalCount)}
-		if usageErr != nil {
-			v.Error = "CPR 全局调用日志暂时不可用"
-			s.Logger.Warn("list CPR usage records", "error", usageErr)
-		}
-		v.Requests = s.globalRequestViews(r.Context(), events.Items)
-		_ = s.UI.Render(w, webui.PageAdminRequests, v)
-		return
-	}
 	if r.URL.Query().Get("refresh") == "1" {
 		if _, err := s.Keys.RefreshGlobalRequests(r.Context(), 100); err != nil {
 			s.errorPage(w, r, http.StatusBadGateway, "刷新全局日志失败", err)

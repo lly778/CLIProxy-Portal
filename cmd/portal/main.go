@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,7 +20,6 @@ import (
 	"cliproxy-portal/internal/backup"
 	"cliproxy-portal/internal/config"
 	"cliproxy-portal/internal/cpamp"
-	"cliproxy-portal/internal/cpr"
 	"cliproxy-portal/internal/gateway"
 	"cliproxy-portal/internal/httpserver"
 	"cliproxy-portal/internal/service"
@@ -239,21 +237,6 @@ func serve(cfg config.Config, st *store.Store) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(cfg.CPRBaseURL) != "" {
-		cprKey, readErr := config.ReadTextSecret(cfg.CPRAdminKeyFile)
-		if readErr != nil {
-			return fmt.Errorf("read CPR admin API key: %w", readErr)
-		}
-		cprClient, newErr := cpr.New(cpr.Config{BaseURL: cfg.CPRBaseURL, AdminKey: cprKey, Timeout: cfg.CPAMPTimeout})
-		if newErr != nil {
-			return newErr
-		}
-		app.SetCPR(cprClient)
-		if backend, backendErr := st.IntegrationBackend(context.Background()); backendErr == nil && backend == store.IntegrationBackendCPR {
-			keys.CPR = cprClient
-			keys.CPAMP = cpr.NewAdapter(cprClient)
-		}
-	}
 	if keys.AGY != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		policy := app.Resources.Policy()
@@ -278,17 +261,12 @@ func serve(cfg config.Config, st *store.Store) error {
 		if err != nil {
 			return fmt.Errorf("initialize gateway capture storage: %w", err)
 		}
-		upstreamURL := cfg.CPAUpstreamURL
-		if backend, backendErr := st.IntegrationBackend(context.Background()); backendErr == nil && backend == store.IntegrationBackendCPR && cfg.CPRBaseURL != "" {
-			upstreamURL = cfg.CPRBaseURL
-		}
-		proxy, err := gateway.New(upstreamURL, keys, st, vault, logger)
+		proxy, err := gateway.New(cfg.CPAUpstreamURL, keys, st, vault, logger)
 		if err != nil {
 			return fmt.Errorf("initialize CPA gateway: %w", err)
 		}
 		captureVault = vault
 		captureGateway = proxy
-		app.SetGateway(proxy)
 		proxy.Resources = app.Resources
 		proxy.AGY = keys.AGY
 		if proxy.AGY != nil {

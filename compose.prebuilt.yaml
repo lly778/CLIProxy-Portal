@@ -6,9 +6,6 @@ services:
       dockerfile: Dockerfile.runtime
     container_name: cliproxy-portal
     restart: unless-stopped
-    networks:
-      - default
-      - cpamp
     cgroup_parent: "${PORTAL_RESOURCE_CGROUP_PARENT:-cliproxy.slice}"
     user: "10001:10001"
     entrypoint: ["/app/portal"]
@@ -29,9 +26,6 @@ services:
       PORTAL_GATEWAY_CAPTURE_DIR: "/data/gateway-captures"
       CPAMP_BASE_URL: "${CPAMP_BASE_URL:-http://host.docker.internal:18317}"
       CPAMP_ADMIN_KEY_FILE: "/run/secrets/cpamp_admin_key"
-      CPR_BASE_URL: "${CPR_BASE_URL:-}"
-      CPR_EXTERNAL_URL: "${CPR_EXTERNAL_URL:-}"
-      CPR_ADMIN_KEY_FILE: "/run/secrets/cpr_admin_key"
       PORTAL_APP_SECRET_FILE: "/run/secrets/portal_app_secret"
       PORTAL_TIME_ZONE: "Asia/Shanghai"
       PORTAL_REGISTRATION_OPEN: "true"
@@ -41,7 +35,6 @@ services:
       - ./dist/${PORTAL_BINARY:-portal-linux-amd64}:/app/portal:ro
       - ./data:/data
       - ./secrets/cpamp_admin_key:/run/secrets/cpamp_admin_key:ro
-      - ./secrets/cpr_admin_key:/run/secrets/cpr_admin_key:ro
       - ./secrets/portal_app_secret:/run/secrets/portal_app_secret:ro
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:18080/healthz"]
@@ -49,8 +42,3 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
-
-networks:
-  cpamp:
-    external: true
-    name: cpamp_default

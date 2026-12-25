@@ -31,7 +31,6 @@ type Gateway struct {
 	AGY          *agy.Client
 	Resources    *resourcecontrol.Controller
 	upstream     *url.URL
-	upstreamMu   sync.RWMutex
 	keys         *service.Keys
 	store        *store.Store
 	vault        *Vault
@@ -42,34 +41,10 @@ type Gateway struct {
 	idleTimeout  time.Duration
 }
 
-// SetUpstream changes the provider destination for new requests. Existing
-// requests keep their already-created reverse proxy transport and finish
-// normally.
-func (g *Gateway) SetUpstream(upstreamURL string) error {
-	upstream, err := parseUpstreamURL(upstreamURL)
-	if err != nil {
-		return err
-	}
-	g.upstreamMu.Lock()
-	g.upstream = upstream
-	g.upstreamMu.Unlock()
-	return nil
-}
-
-func (g *Gateway) currentUpstream() *url.URL {
-	g.upstreamMu.RLock()
-	defer g.upstreamMu.RUnlock()
-	if g.upstream == nil {
-		return nil
-	}
-	copy := *g.upstream
-	return &copy
-}
-
 func New(upstreamURL string, keys *service.Keys, st *store.Store, vault *Vault, logger *slog.Logger) (*Gateway, error) {
-	upstream, err := parseUpstreamURL(upstreamURL)
-	if err != nil {
-		return nil, err
+	upstream, err := url.Parse(upstreamURL)
+	if err != nil || upstream == nil || (upstream.Scheme != "http" && upstream.Scheme != "https") || upstream.Host == "" || upstream.User != nil || upstream.RawQuery != "" || upstream.Fragment != "" {
+		return nil, errors.New("CPA_UPSTREAM_URL must be a plain http(s) URL")
 	}
 	if keys == nil || st == nil || vault == nil {
 		return nil, errors.New("gateway dependencies are incomplete")
@@ -84,14 +59,6 @@ func New(upstreamURL string, keys *service.Keys, st *store.Store, vault *Vault, 
 		// deadlines to the explicitly configured CPA upstream.
 		transport: &http.Transport{DisableCompression: true, ForceAttemptHTTP2: true},
 	}, nil
-}
-
-func parseUpstreamURL(upstreamURL string) (*url.URL, error) {
-	upstream, err := url.Parse(upstreamURL)
-	if err != nil || upstream == nil || (upstream.Scheme != "http" && upstream.Scheme != "https") || upstream.Host == "" || upstream.User != nil || upstream.RawQuery != "" || upstream.Fragment != "" {
-		return nil, errors.New("CPA_UPSTREAM_URL must be a plain http(s) URL")
-	}
-	return upstream, nil
 }
 
 func (g *Gateway) Handler() http.Handler {
@@ -183,7 +150,7 @@ func (g *Gateway) serveProtectedHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(out *httputil.ProxyRequest) {
-			out.SetURL(g.currentUpstream())
+			out.SetURL(g.upstream)
 			out.Out.Host = out.In.Host
 			out.Out.URL.RawQuery = out.In.URL.RawQuery
 			// ReverseProxy removes these before Rewrite. Preserve client values
