@@ -177,6 +177,32 @@ func TestRelayCanceledRequestLogReasons(t *testing.T) {
 	}
 }
 
+func TestCPRVisibleModelsOnlyListsEnabledRealNames(t *testing.T) {
+	ctx := t.Context()
+	k, _ := parityKeys(t, &relayCPA{}, "portal-test")
+	k.Relay, _ = relay.Open("http://127.0.0.1", "test", true)
+	p := store.RelayPolicy{
+		"gpt-6.2-sol":   {Disabled: true},
+		"gpt-6.3-astra": {Aliases: []string{"gpt-6.2-sol", "legacy", "real"}, Cap: "high"},
+		"real":          {},
+		"hidden":        {Hide: true, Aliases: []string{"other"}},
+	}
+	if err := k.Store.SaveRelayPolicy(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	models := []cpamp.Model{{ID: "gpt-6.2-sol"}, {ID: "gpt-6.3-astra", OwnedBy: "gateway"}, {ID: "LEGACY"}, {ID: "real"}, {ID: "REAL"}, {ID: "hidden"}, {ID: "other"}}
+	for range 2 {
+		var err error
+		models, err = k.VisibleModels(ctx, models)
+		if err != nil || len(models) != 2 || models[0].ID != "gpt-6.3-astra" || models[0].OwnedBy != "gateway" || models[1].ID != "real" {
+			t.Fatal(models, err)
+		}
+	}
+	if cap, blocked := p.Resolve("gpt-6.2-sol"); blocked || cap != "high" {
+		t.Fatal("old alias no longer usable")
+	}
+}
+
 func TestCPRInventoryDriftAndDashboard(t *testing.T) {
 	raw := "portal-test"
 	cp := &relayCPA{keys: []string{raw}}

@@ -20,11 +20,11 @@ import (
 func TestCPRReasoningMetadataAndNativeRoutes(t *testing.T) {
 	p := store.RelayPolicy{"demo": {Cap: "medium", Aliases: []string{"demo-alias"}}, "off": {Disabled: true}}
 	list, err := relayModelList([]byte(`{"models":[{"slug":"demo","default_reasoning_level":"xhigh","supported_reasoning_levels":[{"effort":"low","description":"fast"},{"effort":"medium"},{"effort":"high"}]},{"slug":"off"}]}`), p)
-	if err != nil || strings.Contains(string(list), "high") || strings.Contains(string(list), "off") || strings.Count(string(list), `"default_reasoning_level":"medium"`) != 2 || strings.Count(string(list), "fast") != 2 {
+	if err != nil || strings.Contains(string(list), "high") || strings.Contains(string(list), "off") || strings.Contains(string(list), "demo-alias") || strings.Count(string(list), `"default_reasoning_level":"medium"`) != 1 || strings.Count(string(list), "fast") != 1 {
 		t.Fatal("catalog cap", string(list), err)
 	}
-	list, err = relayModelList([]byte(`{"models":[{"name":"models/demo","supportedGenerationMethods":["generateContent"]},{"name":"models/off"}]}`), p)
-	if err != nil || strings.Contains(string(list), "models/off") || !strings.Contains(string(list), "models/demo-alias") {
+	list, err = relayModelList([]byte(`{"models":[{"name":"models/demo","supportedGenerationMethods":["generateContent"]},{"name":"models/off"},{"name":"models/demo-alias"}]}`), p)
+	if err != nil || strings.Contains(string(list), "models/off") || strings.Contains(string(list), "models/demo-alias") || !strings.Contains(string(list), "models/demo") {
 		t.Fatal(string(list), err)
 	}
 	for _, path := range []string{"/v1beta/models/demo:generateContent", "/v1beta/models/demo:streamGenerateContent", "/v1beta/models/demo:countTokens", "/v1/messages/count_tokens"} {

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"net/http"
 	"strings"
 )
@@ -273,7 +272,7 @@ func capRelayMetadata(row map[string]json.RawMessage, cap string) error {
 	return nil
 }
 
-// Preserve rich Codex metadata when projecting aliases into either model list.
+// Use the portal's real-name catalog policy for both model list formats.
 func relayModelList(data []byte, p store.RelayPolicy) ([]byte, error) {
 	if len(p) == 0 {
 		return data, nil
@@ -282,6 +281,7 @@ func relayModelList(data []byte, p store.RelayPolicy) ([]byte, error) {
 	if e := json.Unmarshal(data, &env); e != nil {
 		return nil, e
 	}
+	hidden := p.HiddenCatalogModels()
 	for field, id := range map[string]string{"data": "id", "models": "slug"} {
 		if env[field] == nil {
 			continue
@@ -306,31 +306,18 @@ func relayModelList(data []byte, p store.RelayPolicy) ([]byte, error) {
 			if id == "name" {
 				name = strings.TrimPrefix(name, "models/")
 			}
-			rule := p[strings.ToLower(name)]
-			names := append([]string{name}, rule.Aliases...)
-			for _, public := range names {
-				key := strings.ToLower(public)
-				cap, hidden := p.Resolve(public)
-				if hidden || seen[key] {
-					continue
-				}
-				seen[key] = true
-				item := maps.Clone(row)
-				item[id], _ = json.Marshal(public)
-				if id == "name" {
-					item[id], _ = json.Marshal("models/" + public)
-				}
-				if id == "slug" && name != public {
-					item["display_name"] = item[id]
-				}
-				if cap != "" {
-					if err := capRelayMetadata(item, cap); err != nil {
-						return nil, err
-					}
-				}
-				raw, _ := json.Marshal(item)
-				out = append(out, raw)
+			key := strings.ToLower(strings.TrimSpace(name))
+			if key == "" || hidden[key] || seen[key] {
+				continue
 			}
+			seen[key] = true
+			if cap := p[key].Cap; cap != "" {
+				if err := capRelayMetadata(row, cap); err != nil {
+					return nil, err
+				}
+			}
+			raw, _ := json.Marshal(row)
+			out = append(out, raw)
 		}
 		env[field], _ = json.Marshal(out)
 	}

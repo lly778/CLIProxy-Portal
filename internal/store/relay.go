@@ -34,6 +34,24 @@ type RelayRule struct {
 }
 type RelayPolicy map[string]RelayRule
 
+// HiddenCatalogModels separates discovery from routing. Like CPA, only
+// advertise enabled real names. Existing clients can still send an alias.
+func (p RelayPolicy) HiddenCatalogModels() map[string]bool {
+	hidden := make(map[string]bool)
+	for id, rule := range p {
+		if rule.Disabled || rule.Hide {
+			hidden[id] = true
+		}
+		for _, alias := range rule.Aliases {
+			name := strings.ToLower(strings.TrimSpace(alias))
+			if _, real := p[name]; !real {
+				hidden[name] = true
+			}
+		}
+	}
+	return hidden
+}
+
 func (p RelayPolicy) Blocked(id string) bool {
 	rule := p[strings.ToLower(id)]
 	return rule.Disabled || rule.Hide

@@ -141,8 +141,8 @@ func TestRelayModelPolicy(t *testing.T) {
 			t.Fatal(string(b), e)
 		}
 	}
-	data, e := relayModelList([]byte(`{"data":[{"id":"demo"},{"id":"off"}],"models":[{"slug":"demo"}]}`), p)
-	if e != nil || strings.Contains(string(data), "demo") || strings.Contains(string(data), "off") || !strings.Contains(string(data), "alt") {
+	data, e := relayModelList([]byte(`{"data":[{"id":"demo"},{"id":"off"},{"id":"alt"},{"id":"real"}],"models":[{"slug":"demo"},{"slug":"alt"},{"slug":"real"}]}`), p)
+	if e != nil || string(data) != `{"data":[{"id":"real"}],"models":[{"slug":"real"}]}` {
 		t.Fatal(string(data), e)
 	}
 }

@@ -132,25 +132,21 @@ func PublicEffort(v string) string {
 	}
 	return v
 }
+
+// Visible lists callable real names. Resolve still accepts configured aliases.
 func (s Settings) Visible() []Model {
 	out := []Model{}
 	if !s.Enabled {
 		return out
 	}
 	for _, r := range s.Rules {
-		if !r.Enabled {
+		if !r.Enabled || r.HideOriginal {
 			continue
 		}
 		for _, m := range s.Models {
 			if m.ID == r.ID {
 				m.ID = Prefix + r.ID
-				if !r.HideOriginal {
-					out = append(out, m)
-				}
-				for _, alias := range r.AliasNames() {
-					m.ID = alias
-					out = append(out, m)
-				}
+				out = append(out, m)
 				break
 			}
 		}

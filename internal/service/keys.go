@@ -1519,18 +1519,15 @@ func (k *Keys) VisibleModels(ctx context.Context, models []cpamp.Model) ([]cpamp
 		if e != nil {
 			return nil, e
 		}
-		var visible []cpamp.Model
-		seen := map[string]bool{}
+		hidden := policy.HiddenCatalogModels()
+		visible := make([]cpamp.Model, 0, len(models))
 		for _, m := range models {
-			for _, name := range append([]string{m.ID}, policy[strings.ToLower(m.ID)].Aliases...) {
-				_, blocked := policy.Resolve(name)
-				if blocked || seen[name] {
-					continue
-				}
-				seen[name] = true
-				m.ID = name
-				visible = append(visible, m)
+			name := strings.ToLower(strings.TrimSpace(m.ID))
+			if name == "" || hidden[name] {
+				continue
 			}
+			visible = append(visible, m)
+			hidden[name] = true
 		}
 		return visible, nil
 	}

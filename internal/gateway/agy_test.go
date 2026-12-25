@@ -15,6 +15,21 @@ import (
 	"time"
 )
 
+func TestAGYModelCatalogOmitsAliases(t *testing.T) {
+	settings := agy.Settings{Enabled: true, Models: []agy.Model{{ID: "gemini"}, {ID: "hidden"}}, Rules: []agy.ModelRule{
+		{ID: "gemini", Enabled: true, Aliases: []string{"old"}, PublicAliases: []string{"friendly"}},
+		{ID: "hidden", Enabled: true, HideOriginal: true, PublicAliases: []string{"other"}},
+	}}
+	if models := settings.Visible(); len(models) != 1 || models[0].ID != "agy/gemini" {
+		t.Fatal(models)
+	}
+	for _, alias := range []string{"agy/old", "friendly", "other"} {
+		if _, ok := settings.Resolve(alias); !ok {
+			t.Fatal("lost alias route", alias)
+		}
+	}
+}
+
 func TestAGYGatewayAuthorizationAndNoFallback(t *testing.T) {
 	st, e := store.Open(filepath.Join(t.TempDir(), "portal.db"), false)
 	if e != nil {
