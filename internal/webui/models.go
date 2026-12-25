@@ -430,6 +430,11 @@ type HealthCheckView struct {
 	Latency          string
 }
 
+type StorageBreakdown struct {
+	HealthCheckView
+	Items []HealthCheckView
+}
+
 type UserUsageRankView struct {
 	Rank     int
 	User     UserView
@@ -683,16 +688,17 @@ type AdminSystemView struct {
 	CPRWarning    bool
 	CPRConfigured bool
 	LayoutView
-	Resources  ResourceView
-	Backup     BackupView
-	Storage    []HealthCheckView
-	Checks     []HealthCheckView
-	Retrying   bool
-	Messages   []NoticeView
-	AuditError string
-	Entries    []AuditView
-	Shown      string
-	Total      string
+	Resources    ResourceView
+	Backup       BackupView
+	Storage      []HealthCheckView
+	OtherStorage *StorageBreakdown
+	Checks       []HealthCheckView
+	Retrying     bool
+	Messages     []NoticeView
+	AuditError   string
+	Entries      []AuditView
+	Shown        string
+	Total        string
 }
 
 type BackupView struct {

@@ -21,11 +21,12 @@ docker compose -f compose.prebuilt.yaml -f compose.gateway.yaml -f compose.agy.y
 - 后台每分钟读取 CPR 原生用量，首次回看 29 天，此后按游标重叠查询。按 Key 和 CPR 请求 ID 关联，旧记录可按同一 Key 的响应 ID 核对。不会仅按时间或名称把两笔请求合并。未确认归属的记录单独保存，绑定恢复后再计入。
 - 同名实际模型合并调用数和 Token，再计算成功率。交付失败可与上游成功同时存在。旧记录只有重叠的无用量请求时，仅补计缺失的 Token，可能重复的记录先留待核对。系统管理显示最近 24 小时的对账结果。仅存在于 CPR 的记录会标注来源，无法补建从未采集的对话。
 - 失败记录展示实际 HTTP 状态。流式响应在 200 后中断时保留 200 并说明未完整返回。没有记录状态码时明确标注。CPAMP 暂时不可用时，页面保留门户已采集的 CPR 与 AGY 数据，并提示历史数据不完整。
+- 只有成功请求缺少 Token 用量时，页面才提醒并显示缺失条数。失败、超时和取消的请求仍计入调用次数，其已上报的 Token 仍计入总量。已明确上报 0 Token 的请求不会触发提示。
 - Key 对账报告 CPR 缺失、停用和额外启用的副本。只有曾经核实绑定、已在门户标记撤销、CPA 已不存在且摘要仍一致的 CPR 副本会自动停用。未托管的 Key 不会被自动修改。系统健康还会核对门户与 CPR 的模型别名，发现差异后请在上游管理确认配置。
 
 ## 存储与备份
 
-标准 Docker 部署使用 `/root/codex-proxy-rs`。更新门户时同步更新 `ops/collect-host-log-metrics.py` 和 `ops/backup/cliproxy-portal-backup.service`，重新加载 systemd 并启动一次采集服务。系统管理分别显示 PostgreSQL、Redis、运行数据及日志占用。采集文件包含字节数、时间与各容器的健康状态。门户另检查 CPR 的存活和就绪接口，检查不提交模型请求。
+标准 Docker 部署使用 `/root/codex-proxy-rs`。更新门户时同步更新 `ops/collect-host-log-metrics.py` 和 `ops/backup/cliproxy-portal-backup.service`，重新加载 systemd 并启动一次采集服务。系统管理的「CPR 数据库」卡片展示 PostgreSQL 和 Redis 的合计与分项占用。「其他存储」单列明细，其中「CPR 运行数据」包含运行文件、应用日志和 CPR 各容器的日志。采集文件包含字节数、时间与各容器的健康状态。门户另检查 CPR 的存活和就绪接口，检查不提交模型请求。
 
 在默认宿主机恢复策略下，安装 CPR 后，手动及定时加密备份均包含 PostgreSQL 逻辑快照、Redis RDB、身份密钥、应用配置、门户管理凭据和部署模板。两个数据库分别在线采集，采集时间可能略有差异。文件日志、临时备份目录不打包。读不到必要数据或隔离恢复验证失败时，任务会报错并停止上传。
 

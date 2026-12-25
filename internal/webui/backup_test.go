@@ -147,6 +147,37 @@ func TestStorageSummaryUsesThreeMatchingCardsAndOneBackupCard(t *testing.T) {
 	}
 }
 
+func TestCPRStorageBreakdownBelowThreeDatabaseCards(t *testing.T) {
+	v := AdminSystemView{CPRConfigured: true, Storage: []HealthCheckView{
+		{Component: "门户 SQLite", Metric: "238.0 MB"},
+		{Component: "CPAMP SQLite", Metric: "990.1 MB"},
+		{Component: "CPR 数据库", Metric: "134.1 MB", Message: "PostgreSQL 76.1 MB · Redis 58.0 MB"},
+	}, OtherStorage: &StorageBreakdown{
+		HealthCheckView: HealthCheckView{Component: "其他存储", Status: "warning", StatusLabel: "需关注", Metric: "—"},
+		Items: []HealthCheckView{
+			{Component: "交互记录存储", Status: "healthy", Metric: "100.0 MB"},
+			{Component: "CPR 运行数据", Status: "warning", StatusLabel: "待采集", Metric: "—"},
+		},
+	}}
+	r, err := NewRenderer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := r.Execute(&out, PageAdminSystem, v); err != nil {
+		t.Fatal(err)
+	}
+	_, storage, _ := strings.Cut(out.String(), `id="storage"`)
+	storage, _, _ = strings.Cut(storage, `id="backup"`)
+	cards, details, ok := strings.Cut(storage, `class="card storage-breakdown"`)
+	if !ok || strings.Count(cards, `class="card health-card system-health-card"`) != 3 ||
+		!strings.Contains(cards, "PostgreSQL 76.1 MB · Redis 58.0 MB") || !strings.Contains(cards, "134.1 MB") ||
+		strings.Contains(cards, "CPR 运行数据") || !strings.Contains(details, "交互记录存储") ||
+		!strings.Contains(details, "CPR 运行数据") || !strings.Contains(details, "待采集") {
+		t.Fatal("expected three database cards, then separate storage details with component status")
+	}
+}
+
 func TestBackupNarrowOverviewKeepsDetailsAndActionsTogether(t *testing.T) {
 	css, err := fs.ReadFile(Assets(), "style.css")
 	if err != nil {

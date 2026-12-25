@@ -1172,9 +1172,7 @@ func (s *Server) adminSystem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	snapshot := s.mergeSystemChecks(next)
-	if snapshot.storageReady {
-		v.Storage = compactStorageViews(snapshot.storage)
-	} else {
+	if !snapshot.storageReady {
 		names := []string{"门户 SQLite", "CPAMP SQLite", "交互记录存储", "CPA 主日志", "CPA 请求/响应日志", "容器运行日志"}
 		if s.Keys != nil && s.Keys.AGY != nil {
 			names = append(names, "AGY 数据")
@@ -1182,8 +1180,9 @@ func (s *Server) adminSystem(w http.ResponseWriter, r *http.Request) {
 		if v.CPRConfigured {
 			names = append(names, cprStorageNames...)
 		}
-		v.Storage = compactStorageViews(uncheckedSystemViews(names...))
+		snapshot.storage = uncheckedSystemViews(names...)
 	}
+	v.Storage, v.OtherStorage = compactStorageViews(snapshot.storage)
 	if snapshot.healthReady {
 		v.Checks = snapshot.checks
 		v.Retrying = snapshot.retrying

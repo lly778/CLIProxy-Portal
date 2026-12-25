@@ -4,6 +4,7 @@ import (
 	"cliproxy-portal/internal/cpamp"
 	"cliproxy-portal/internal/domain"
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -33,7 +34,7 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 		keys := map[string]cpamp.APIKeyUsageStat{}
 		models := map[string]cpamp.ModelUsageStat{}
 		points := map[int64]cpamp.UsageTimelinePoint{}
-		duration, unknown := int64(0), int64(0)
+		var duration, missingUsage int64
 		loc := k.UsageTimingLocation
 		if loc == nil {
 			loc = time.FixedZone("Asia/Shanghai", 8*3600)
@@ -55,7 +56,7 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 			summary.ReasoningTokens += r.Reasoning
 			summary.TotalTokens += r.Total
 			duration += r.Duration
-			unknown += r.Unknown
+			missingUsage += r.SuccessWithoutUsage
 			if req.Include.APIKeyStats {
 				v := keys[r.Key]
 				v.APIKeyHash = r.Key
@@ -129,8 +130,8 @@ func (k *Keys) readAGYUsage(ctx context.Context, req cpamp.AnalyticsRequest) (*c
 			}
 			value.Timeline = append(value.Timeline, v)
 		}
-		if unknown > 0 {
-			value.AGYUsageNote = "部分网关调用未提供 Token，用量可能不完整。"
+		if missingUsage > 0 {
+			value.AGYUsageNote = fmt.Sprintf("有 %d 条成功请求未返回 Token 用量，统计可能不完整。", missingUsage)
 		}
 	}
 	if req.Include.EventsPage != nil && req.Include.EventsPage.BeforeMS == nil {

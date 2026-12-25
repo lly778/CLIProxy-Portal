@@ -45,30 +45,71 @@ func uncheckedSystemViews(names ...string) []webui.HealthCheckView {
 	return views
 }
 
-// Combine non-database storage using raw bytes, never rounded display strings.
-// Keep the underlying check snapshot intact for independent refreshes.
-func compactStorageViews(items []webui.HealthCheckView) []webui.HealthCheckView {
-	var result []webui.HealthCheckView
-	other := webui.HealthCheckView{Component: "其他存储", Status: "healthy", StatusLabel: "正常", Message: "交互记录、CPA 与容器日志合计", Metric: "—"}
-	complete, count := true, 0
-	var total int64
+// Each raw check belongs to exactly one total. Keep the original snapshot
+// intact so a health-only refresh can reuse the individual measurements.
+func compactStorageViews(items []webui.HealthCheckView) ([]webui.HealthCheckView, *webui.StorageBreakdown) {
+	var cards, databases, otherItems []webui.HealthCheckView
 	hasAGY := false
 	for _, item := range items {
-		if item.Component == "门户 SQLite" || item.Component == "CPAMP SQLite" || strings.HasPrefix(item.Component, "CPR ") {
-			result = append(result, item)
-			continue
+		switch item.Component {
+		case "门户 SQLite", "CPAMP SQLite":
+			cards = append(cards, item)
+		case cprPostgresStorage, cprRedisStorage:
+			databases = append(databases, item)
+		default:
+			hasAGY = hasAGY || item.Component == "AGY 数据"
+			otherItems = append(otherItems, item)
 		}
-		count++
-		if item.Component == "AGY 数据" {
-			hasAGY = true
+	}
+	if len(databases) > 0 {
+		db := storageTotal("CPR 数据库", databases)
+		var parts []string
+		for _, item := range databases {
+			part := strings.TrimPrefix(item.Component, "CPR ") + " " + item.Metric
+			if item.Status != "healthy" {
+				part += "（" + item.StatusLabel + "）"
+			}
+			parts = append(parts, part)
 		}
-		if item.CheckedAt != "" && (other.CheckedAt == "" || item.CheckedAt < other.CheckedAt) {
-			other.CheckedAt = item.CheckedAt
+		db.Message = strings.Join(parts, " · ")
+		cards = append(cards, db)
+	}
+	if len(otherItems) == 0 {
+		return cards, nil
+	}
+	other := storageTotal("其他存储", otherItems)
+	if len(databases) > 0 {
+		return cards, &webui.StorageBreakdown{HealthCheckView: other, Items: otherItems}
+	}
+	// Without CPR the existing third card still fits in the database row.
+	other.Message = "交互记录、CPA 与容器日志合计"
+	if !other.StorageSizeKnown {
+		other.Message = "交互记录及日志占用暂未全部获取"
+	}
+	if hasAGY {
+		if other.StorageSizeKnown {
+			other.Message = "交互记录、AGY 数据与日志文件合计"
+		} else {
+			other.Message = "交互记录、AGY 数据及日志占用暂未全部获取"
+		}
+	}
+	return append(cards, other), nil
+}
+
+// Sum bytes before rounding. An incomplete sample must never look like a
+// complete measurement, even when the known components are healthy.
+func storageTotal(name string, items []webui.HealthCheckView) webui.HealthCheckView {
+	v := webui.HealthCheckView{Component: name, Status: "healthy", StatusLabel: "正常", Metric: "—"}
+	complete := len(items) > 0
+	var total int64
+	for _, item := range items {
+		if item.CheckedAt != "" && (v.CheckedAt == "" || item.CheckedAt < v.CheckedAt) {
+			v.CheckedAt = item.CheckedAt
 		}
 		if item.Status == "error" {
-			other.Status, other.StatusLabel = "error", "异常"
-		} else if item.Status != "healthy" && other.Status != "error" {
-			other.Status, other.StatusLabel = "warning", "需关注"
+			v.Status, v.StatusLabel = "error", "异常"
+		} else if item.Status != "healthy" && v.Status != "error" {
+			v.Status, v.StatusLabel = "warning", "需关注"
 		}
 		if !item.StorageSizeKnown || item.StorageBytes < 0 || total > (1<<63-1)-item.StorageBytes {
 			complete = false
@@ -76,23 +117,10 @@ func compactStorageViews(items []webui.HealthCheckView) []webui.HealthCheckView 
 		}
 		total += item.StorageBytes
 	}
-	if count == 0 {
-		return result
-	}
 	if complete {
-		other.StorageBytes, other.StorageSizeKnown, other.Metric = total, true, fileSizeLabel(total)
-	} else {
-		other.Message = "交互记录及日志占用暂未全部获取"
-		if other.Status == "healthy" {
-			other.Status, other.StatusLabel = "warning", "需关注"
-		}
+		v.StorageBytes, v.StorageSizeKnown, v.Metric = total, true, fileSizeLabel(total)
+	} else if v.Status == "healthy" {
+		v.Status, v.StatusLabel = "warning", "需关注"
 	}
-	if hasAGY {
-		if complete {
-			other.Message = "交互记录、AGY 数据与日志文件合计"
-		} else {
-			other.Message = "交互记录、AGY 数据及日志占用暂未全部获取"
-		}
-	}
-	return append(result, other)
+	return v
 }

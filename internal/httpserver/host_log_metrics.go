@@ -117,7 +117,13 @@ func (s *Server) hostLogHealthViews() []webui.HealthCheckView {
 	return s.appendCPRStorage(views, metrics, now)
 }
 
-var cprStorageNames = []string{"CPR PostgreSQL", "CPR Redis", "CPR 运行数据"}
+const (
+	cprPostgresStorage = "CPR PostgreSQL"
+	cprRedisStorage    = "CPR Redis"
+	cprRuntimeStorage  = "CPR 运行数据"
+)
+
+var cprStorageNames = []string{cprPostgresStorage, cprRedisStorage, cprRuntimeStorage}
 
 func (s *Server) appendCPRStorage(views []webui.HealthCheckView, metrics hostLogMetrics, now time.Time) []webui.HealthCheckView {
 	if s.Keys == nil || s.Keys.Relay == nil {

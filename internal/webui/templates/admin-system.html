@@ -41,7 +41,7 @@
   </dialog>
 </section>
 <section class="section" id="storage">
-  <div class="section-head system-section-head system-check-head"><div><h2>存储占用</h2><p class="muted small">{{if .CPRConfigured}}门户、CPAMP 和 CPR 存储分别统计。{{else}}门户与 CPAMP 数据库分别统计。{{end}}交互记录{{if .Resources.AGYConfigured}}、AGY 数据{{end}}与日志文件合并展示。</p></div><form method="post" action="/admin/system/check#storage">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}<input type="hidden" name="check_scope" value="storage"><button class="button secondary" type="submit">立即检查</button></form></div>
+  <div class="section-head system-section-head system-check-head"><div><h2>存储占用</h2><p class="muted small">{{if .CPRConfigured}}CPR 数据库包含 PostgreSQL 和 Redis，运行数据和日志计入其他存储。{{else}}门户与 CPAMP 数据库分别统计。交互记录{{if .Resources.AGYConfigured}}、AGY 数据{{end}}与日志文件合并展示。{{end}}</p></div><form method="post" action="/admin/system/check#storage">{{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}<input type="hidden" name="check_scope" value="storage"><button class="button secondary" type="submit">立即检查</button></form></div>
   <div class="health-grid system-health-grid">
     {{range .Storage}}
     <article class="card health-card system-health-card">
@@ -52,6 +52,23 @@
     </article>
     {{else}}<div class="empty-state"><p>暂无存储数据。</p></div>{{end}}
   </div>
+  {{with .OtherStorage}}
+  <section class="card storage-breakdown" aria-labelledby="storage-breakdown-title">
+    <div class="storage-breakdown-head">
+      <span class="status-dot {{statusClass .Status}}"></span><h3 id="storage-breakdown-title">{{.Component}}</h3>
+      <strong>{{.Metric}}</strong><span class="badge {{statusClass .Status}}">{{.StatusLabel}}</span>
+      <span class="muted small">检查：{{.CheckedAt}}</span>
+    </div>
+    <dl class="detail-grid storage-breakdown-items">
+      {{range .Items}}
+      <div title="{{.Message}}">
+        <dt>{{.Component}}</dt>
+        <dd>{{.Metric}}{{if ne .Status "healthy"}} <span class="badge {{statusClass .Status}}">{{.StatusLabel}}</span>{{end}}</dd>
+      </div>
+      {{end}}
+    </dl>
+  </section>
+  {{end}}
 <div class="card backup-section" id="backup" data-backup-busy="{{if or .Backup.Running .Backup.Pending}}true{{else}}false{{end}}">
   {{if .Backup.Warning}}<div class="alert warning" role="status">{{.Backup.Warning}}</div>{{end}}
   <div class="backup-overview">

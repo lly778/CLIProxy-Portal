@@ -86,25 +86,42 @@ func TestReadDatabaseSpace(t *testing.T) {
 	}
 }
 
-func TestCPRStorageSeparateFromOther(t *testing.T) {
+func TestCPRDatabaseAndRuntimeStorage(t *testing.T) {
 	s := &Server{Cfg: config.Config{TimeZone: time.UTC}, Keys: &service.Keys{Relay: &relay.Remote{}}}
 	now := time.Now()
 	n := int64(42)
-	m := hostLogMetrics{GeneratedAt: now, CPRBytes: map[string]*int64{"postgres": &n, "redis": &n, "data": &n, "logs": &n, "app_log": &n, "postgres_log": &n, "redis_log": &n}}
+	m := hostLogMetrics{GeneratedAt: now, CPRBytes: map[string]*int64{"postgres": &n, "redis": &n, "data": &n, "logs": &n, "app_log": &n, "postgres_log": &n, "redis_log": &n},
+		CPRHealth: map[string]string{"postgres": "healthy", "redis": "healthy", "app": "healthy"}}
 	v := s.appendCPRStorage(nil, m, now)
 	if len(v) != 3 || v[0].StorageBytes != 42 || v[1].StorageBytes != 42 || v[2].StorageBytes != 210 {
 		t.Fatalf("wrong sizes %+v", v)
 	}
 	other := v[0]
 	other.Component = "交互记录存储"
-	got := compactStorageViews(append(v, other))
-	if len(got) != 4 || got[3].StorageBytes != 42 {
-		t.Fatalf("double counted %+v", got)
+	cards, detail := compactStorageViews(append(v, other))
+	if len(cards) != 1 || cards[0].StorageBytes != 84 || cards[0].Message != "PostgreSQL 42 B · Redis 42 B" || cards[0].Status != "healthy" ||
+		detail == nil || detail.StorageBytes != 252 || len(detail.Items) != 2 || detail.Items[0].Component != cprRuntimeStorage || detail.Status != "healthy" {
+		t.Fatalf("incorrect grouping %+v %+v", cards, detail)
 	}
+	m.CPRHealth["redis"] = "unhealthy"
+	cards, detail = compactStorageViews(s.appendCPRStorage(nil, m, now))
+	if cards[0].Status != "error" || !strings.Contains(cards[0].Message, "Redis 42 B（异常）") || detail.Status != "healthy" {
+		t.Fatal("Redis fault was lost or applied to unrelated storage")
+	}
+	m.CPRHealth["redis"] = "healthy"
 	delete(m.CPRBytes, "data")
 	v = s.appendCPRStorage(nil, m, now)
 	if v[2].StorageSizeKnown || v[2].Status != "warning" || !v[0].StorageSizeKnown {
 		t.Fatalf("missing data shown as zero %+v", v)
+	}
+	cards, detail = compactStorageViews(v)
+	if detail.Metric != "—" || detail.Status != "warning" || cards[0].Metric != "84 B" {
+		t.Fatal("missing runtime metrics must not affect database total")
+	}
+	delete(m.CPRBytes, "postgres")
+	cards, _ = compactStorageViews(s.appendCPRStorage(nil, m, now))
+	if cards[0].Metric != "—" || cards[0].Status != "warning" || !strings.Contains(cards[0].Message, "Redis 42 B") {
+		t.Fatal("partial database total shown as complete or Redis size lost")
 	}
 	s.Keys.Relay = nil
 	if len(s.appendCPRStorage(nil, m, now)) != 0 {

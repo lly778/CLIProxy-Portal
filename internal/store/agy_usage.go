@@ -92,6 +92,7 @@ type AGYAggregate struct {
 	At                                                                                       int64
 	Key, Model                                                                               string
 	Calls, Success, Failure, Input, Output, Cache, Reasoning, Total, Unknown, Duration, Last int64
+	SuccessWithoutUsage                                                                      int64
 }
 
 // Read only requested keys and aggregate rows. Boundary minutes use exact raw
@@ -110,16 +111,26 @@ func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []stri
 		args = append(args, string(b))
 	}
 	filterArgs := append([]any(nil), args[2:]...)
-	q := `SELECT started_ms/60000*60000,key_hash,model,COUNT(*),SUM(1-failed),SUM(failed),SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),SUM(1-usage_known),SUM(duration_ms),MAX(started_ms) FROM agy_requests WHERE started_ms>=? AND started_ms<?` + filter + ` AND (started_ms<? OR started_ms>=?) GROUP BY 1,key_hash,model`
+	q := `SELECT started_ms/60000*60000,key_hash,model,COUNT(*),SUM(1-failed),SUM(failed),SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),SUM(1-usage_known),SUM(duration_ms),MAX(started_ms),
+ COUNT(*) FILTER (WHERE failed=0 AND usage_known=0)
+ FROM agy_requests WHERE started_ms>=? AND started_ms<?` + filter + ` AND (started_ms<? OR started_ms>=?) GROUP BY 1,key_hash,model`
 	lo := (from + 59999) / 60000 * 60000
 	hi := to / 60000 * 60000
 	args = append(args, lo, hi)
-	q += ` UNION ALL SELECT minute_ms,key_hash,model,calls,success,failures,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,unknown_usage,total_duration_ms,last_seen_ms FROM agy_usage_minutes WHERE minute_ms>=? AND minute_ms<?`
+	// The stored unknown count includes failures. Only mixed minutes with
+	// missing usage need a lookup to determine which requests lack counters.
+	q += ` UNION ALL SELECT minute_ms,key_hash,model,calls,success,failures,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,unknown_usage,total_duration_ms,last_seen_ms,
+ CASE WHEN unknown_usage=0 OR success=0 THEN 0
+      WHEN failures=0 THEN unknown_usage
+      ELSE (SELECT COUNT(*) FROM agy_requests r WHERE r.key_hash=m.key_hash AND r.model=m.model
+            AND r.started_ms>=m.minute_ms AND r.started_ms<m.minute_ms+60000 AND r.failed=0 AND r.usage_known=0) END
+ FROM agy_usage_minutes m WHERE minute_ms>=? AND minute_ms<?`
 	args = append(args, lo, hi)
 	q += filter
 	args = append(args, filterArgs...)
 
-	q += ` UNION ALL SELECT at_ms/60000*60000,key_hash,model,0,0,0,SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),SUM(1-usage_known),0,MAX(at_ms) FROM agy_summary_usage WHERE at_ms>=? AND at_ms<?` + filter + ` GROUP BY 1,key_hash,model`
+	// Internal summaries add token costs, never a separate gateway request.
+	q += ` UNION ALL SELECT at_ms/60000*60000,key_hash,model,0,0,0,SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),SUM(1-usage_known),0,MAX(at_ms),0 FROM agy_summary_usage WHERE at_ms>=? AND at_ms<?` + filter + ` GROUP BY 1,key_hash,model`
 	args = append(args, from, to)
 	args = append(args, filterArgs...)
 	// Native-only requests count once. An unpaired receipt for which the
@@ -127,7 +138,8 @@ func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []stri
 	q += ` UNION ALL SELECT started_ms/60000*60000,key_hash,model,
  SUM(origin='native'),SUM(origin='native' AND outcome='succeeded'),SUM(origin='native' AND outcome<>'succeeded'),
  SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),
- SUM(origin='native' AND NOT usage_known),SUM(CASE WHEN origin='native' THEN duration_ms ELSE 0 END),MAX(started_ms)
+ SUM(origin='native' AND NOT usage_known),SUM(CASE WHEN origin='native' THEN duration_ms ELSE 0 END),MAX(started_ms),
+ COUNT(*) FILTER (WHERE origin='native' AND outcome='succeeded' AND usage_known=0)
  FROM relay_receipts WHERE origin IN ('native','supplement') AND started_ms>=? AND started_ms<?` + filter + ` GROUP BY 1,key_hash,model`
 	args = append(args, from, to)
 	args = append(args, filterArgs...)
@@ -139,7 +151,7 @@ func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []stri
 	var out []AGYAggregate
 	for rows.Next() {
 		var v AGYAggregate
-		if e = rows.Scan(&v.At, &v.Key, &v.Model, &v.Calls, &v.Success, &v.Failure, &v.Input, &v.Output, &v.Cache, &v.Reasoning, &v.Total, &v.Unknown, &v.Duration, &v.Last); e != nil {
+		if e = rows.Scan(&v.At, &v.Key, &v.Model, &v.Calls, &v.Success, &v.Failure, &v.Input, &v.Output, &v.Cache, &v.Reasoning, &v.Total, &v.Unknown, &v.Duration, &v.Last, &v.SuccessWithoutUsage); e != nil {
 			return nil, e
 		}
 		out = append(out, v)

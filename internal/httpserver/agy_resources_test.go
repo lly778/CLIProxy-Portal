@@ -63,12 +63,12 @@ func TestAGYStorageJoinsOtherStorageAndMissingMetricsStayUnknown(t *testing.T) {
 		t.Fatalf("AGY bytes not collected: %+v", views)
 	}
 	views = append([]webui.HealthCheckView{{Component: "门户 SQLite"}, {Component: "CPAMP SQLite"}}, views...)
-	result := compactStorageViews(views)
+	result, _ := compactStorageViews(views)
 	if len(result) != 3 || result[2].StorageBytes != 1384 || result[2].Message != "交互记录、AGY 数据与日志文件合计" {
 		t.Fatalf("AGY not added exactly once: %+v", result)
 	}
 	write(nil)
-	result = compactStorageViews(s.hostLogHealthViews())
+	result, _ = compactStorageViews(s.hostLogHealthViews())
 	if result[0].Metric != "—" || result[0].Status != "warning" {
 		t.Fatal("old collector missing AGY falsely showed complete total")
 	}

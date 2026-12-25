@@ -754,6 +754,22 @@ body.is-masonry-sorting, body.is-masonry-sorting * { cursor: grabbing !important
 .system-health-card .health-card-metric { display: block; margin-top: 20px; color: var(--text); font-size: 25px; font-weight: 750; line-height: 1.2; letter-spacing: -.02em; }
 .system-health-card p { min-height: 0; margin: 8px 0 0; font-size: 13px; line-height: 1.55; }
 .system-health-card .health-card-foot { margin-top: auto; padding-top: 16px; }
+.storage-breakdown { container: storage-details / inline-size; margin-top: 15px; padding: 18px 24px; }
+.storage-breakdown-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.storage-breakdown-head h3 { margin: 0; font-size: 15px; }
+.storage-breakdown-head strong { margin-left: 4px; font-size: 17px; }
+.storage-breakdown-head .muted { margin-left: auto; }
+.storage-breakdown-items.detail-grid { grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); gap: 12px 16px; margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.storage-breakdown-items.detail-grid dt { margin-bottom: 3px; }
+.storage-breakdown-items.detail-grid dd { font-weight: 600; font-variant-numeric: tabular-nums; }
+@container storage-details (max-width: 823px) {
+  .storage-breakdown-items.detail-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .storage-breakdown { margin-top: 12px; padding: 16px; }
+  .storage-breakdown-head .muted { flex-basis: 100%; }
+  .storage-breakdown-items.detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .error-card { width: min(100%, 560px); padding: 54px 28px; text-align: center; }
 .error-code { color: #d6deeb; font-size: 82px; font-weight: 800; letter-spacing: -.08em; line-height: 1; }
 .error-card h1 { margin: 14px 0 8px; }
