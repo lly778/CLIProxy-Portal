@@ -15,13 +15,46 @@ import (
 // Called inside the usage flight. There is no separate result cache/TTL for
 // outcomes: counts, tokens and statuses keep the same page/source cutoff.
 func (k *Keys) requestLogSource(ctx context.Context, users []string, global bool, req cpamp.AnalyticsRequest, refresh bool) (*domain.RequestLogData, error) {
-	if k.Store == nil {
-		return nil, nil
-	}
-	return k.incrementUsageOutcomes(ctx, users, global, req, refresh)
+	return k.incrementUsageOutcomes(ctx, users, global, req, refresh, nil)
 }
 
-func (k *Keys) reconcileRequestFailures(ctx context.Context, data *domain.RequestLogData, refresh bool) error {
+// This index lives only for the current model scan. Never use a preview,
+// an incremental overlap or a partial scan as evidence of an absent trace.
+type outcomeHistory struct {
+	from, to, generated int64
+	complete            bool
+	keys                []string
+	events              map[[2]string][]domain.RequestOutcomeEvent
+}
+
+func (h *outcomeHistory) add(e cpamp.EventRow) {
+	if e.RequestID == "" || e.APIKeyHash == "" {
+		return
+	}
+	id := [2]string{strings.ToLower(e.RequestID), strings.ToLower(e.APIKeyHash)}
+	h.events[id] = append(h.events[id], domain.RequestOutcomeEvent{Hash: e.EventHash, AtMS: e.TimestampMS, Failed: e.Failed})
+}
+
+func (h *outcomeHistory) covers(r domain.GatewayFailure) bool {
+	return h != nil && h.complete && h.generated >= r.GeneratedMS &&
+		r.StartedMS-1000 >= h.from && max(r.StartedMS, r.EndedMS)+5000 <= h.to &&
+		(len(h.keys) == 0 || containsFold(h.keys, r.APIKeyHash))
+}
+
+func failureCheckDue(r domain.GatewayFailure, now int64) bool {
+	if r.RequestID == "" {
+		return false
+	}
+	// Recent unmatched traces may still be in transit. Older misses are
+	// checked on the hourly reconciliation or an explicit refresh.
+	age := actualModelReconcile
+	if len(r.Upstream) == 0 && now-max(r.StartedMS, r.EndedMS) < (24*time.Hour).Milliseconds() {
+		age = time.Minute
+	}
+	return r.CheckedMS <= 0 || now < r.CheckedMS || now-r.CheckedMS >= age.Milliseconds()
+}
+
+func (k *Keys) reconcileRequestFailures(ctx context.Context, data *domain.RequestLogData, refresh bool, history *outcomeHistory) error {
 	type group struct {
 		from, to int64
 		hashes   map[string]bool
@@ -29,15 +62,21 @@ func (k *Keys) reconcileRequestFailures(ctx context.Context, data *domain.Reques
 	}
 	groups := map[int64]*group{}
 	now := k.Now().UnixMilli()
+	var updates []domain.GatewayFailure
 	for i, r := range data.Failures {
-		if r.RequestID == "" {
+		if r.RequestID == "" || !refresh && !failureCheckDue(r, now) {
 			continue
 		}
-		age := int64(time.Hour / time.Millisecond)
-		if len(r.Upstream) == 0 {
-			age = int64(time.Minute / time.Millisecond)
-		}
-		if !refresh && r.CheckedMS > 0 && now >= r.CheckedMS && now-r.CheckedMS < age {
+		if history.covers(r) {
+			r.Upstream = nil
+			for _, e := range history.events[[2]string{r.RequestID, r.APIKeyHash}] {
+				if e.AtMS >= r.StartedMS-1000 && e.AtMS < max(r.StartedMS, r.EndedMS)+5000 {
+					r.Upstream = append(r.Upstream, e)
+				}
+			}
+			r.CheckedMS, r.GeneratedMS = now, history.generated
+			data.Failures[i] = r
+			updates = append(updates, r)
 			continue
 		}
 		bucket := r.StartedMS / int64(10*time.Minute/time.Millisecond)
@@ -51,7 +90,6 @@ func (k *Keys) reconcileRequestFailures(ctx context.Context, data *domain.Reques
 		g.hashes[r.APIKeyHash] = true
 		g.indices = append(g.indices, i)
 	}
-	var updates []domain.GatewayFailure
 	for _, g := range groups {
 		hashes := []string{}
 		for h := range g.hashes {
@@ -63,7 +101,8 @@ func (k *Keys) reconcileRequestFailures(ctx context.Context, data *domain.Reques
 		var beforeMS, beforeID int64
 		generated := int64(0)
 		for pages := 0; ; pages++ {
-			value, err := k.queryUsageAnalytics(ctx, req, false)
+			// This lookup only needs CPA traces, never local CPR/AGY previews.
+			value, err := k.fetchUsageSource(ctx, req, false)
 			if err != nil {
 				return err
 			}
@@ -113,7 +152,7 @@ func (k *Keys) reconcileRequestFailures(ctx context.Context, data *domain.Reques
 	return nil
 }
 
-func (k *Keys) queryUsageForRequestLog(ctx context.Context, req cpamp.AnalyticsRequest, userID string, refresh bool) (cpamp.AnalyticsResponse, error) {
+func (k *Keys) queryUsageForRequestLog(ctx context.Context, req cpamp.AnalyticsRequest, userID string, refresh, models bool) (cpamp.AnalyticsResponse, error) {
 	value, err := k.displayUsage(ctx, req, refresh)
 	if err != nil || value.PortalOnly {
 		return value, err
@@ -123,18 +162,39 @@ func (k *Keys) queryUsageForRequestLog(ctx context.Context, req cpamp.AnalyticsR
 	if userID != "" {
 		users = append(users, userID)
 	}
-	data, err := k.requestLogSource(ctx, users, userID == "", req, refresh)
+	prepareStats := func(history *outcomeHistory) {
+		if req.Include.Timeline {
+			value = usageStatusFromTimeline(value)
+		}
+		if models {
+			value = k.actualModelUsage(ctx, req, value, 100, refresh, history)
+		}
+	}
+	// Only a full model scan can replace the trace lookups. For incremental
+	// reads, wait until the source cutoff has been checked before computing
+	// statistics so that a required refetch doesn't apply the delta twice.
+	var history *outcomeHistory
+	if models && k.Store != nil && req.Include.EventsPage != nil && req.Include.EventsPage.Limit == actualModelPageSize {
+		history = &outcomeHistory{
+			from: req.FromMS, to: req.ToMS, generated: value.GeneratedAtMS,
+			keys: req.Filters.APIKeyHashes, events: make(map[[2]string][]domain.RequestOutcomeEvent),
+		}
+		prepareStats(history)
+	}
+	data, err := k.incrementUsageOutcomes(ctx, users, userID == "", req, refresh, history)
 	if err != nil {
 		// Preserve available token/model data, but never present partial request
 		// outcomes as complete or cache the failed statistics query.
-		value.RequestLogData = &domain.RequestLogData{Note: "请求结果统计暂时不可用"}
-		return value, nil
-	}
-	if data != nil && data.RequiredUpstreamMS > 0 && value.GeneratedAtMS > 0 && value.GeneratedAtMS < data.RequiredUpstreamMS {
+		data = &domain.RequestLogData{Note: "请求结果统计暂时不可用"}
+	} else if data != nil && value.GeneratedAtMS > 0 && value.GeneratedAtMS < data.RequiredUpstreamMS {
 		value, err = k.displayUsage(ctx, req, true)
 		if err != nil || value.PortalOnly {
 			return value, err
 		}
+		history = nil
+	}
+	if history == nil {
+		prepareStats(nil)
 	}
 	value.RequestLogData = data
 	return value, nil

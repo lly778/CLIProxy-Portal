@@ -99,24 +99,28 @@ type AGYAggregate struct {
 // request timestamps; interior minutes use aggregates maintained on insertion.
 func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []string, models ...string) ([]AGYAggregate, error) {
 	filter := ""
-	args := []any{from, to}
+	var filterArgs []any
 	if len(hashes) > 0 {
 		b, _ := json.Marshal(hashes)
 		filter = ` AND key_hash IN (SELECT value FROM json_each(?))`
-		args = append(args, string(b))
+		filterArgs = append(filterArgs, string(b))
 	}
 	if len(models) > 0 {
 		b, _ := json.Marshal(models)
 		filter += ` AND model IN (SELECT value FROM json_each(?))`
-		args = append(args, string(b))
+		filterArgs = append(filterArgs, string(b))
 	}
-	filterArgs := append([]any(nil), args[2:]...)
-	q := `SELECT started_ms/60000*60000,key_hash,model,COUNT(*),SUM(1-failed),SUM(failed),SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),SUM(1-usage_known),SUM(duration_ms),MAX(started_ms),
+	// Use two disjoint index ranges. A single OR over the window forces
+	// SQLite to visit interior request rows already covered by the rollups.
+	edge := `SELECT started_ms/60000*60000,key_hash,model,COUNT(*),SUM(1-failed),SUM(failed),SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),SUM(1-usage_known),SUM(duration_ms),MAX(started_ms),
  COUNT(*) FILTER (WHERE failed=0 AND usage_known=0)
- FROM agy_requests WHERE started_ms>=? AND started_ms<?` + filter + ` AND (started_ms<? OR started_ms>=?) GROUP BY 1,key_hash,model`
+ FROM agy_requests WHERE started_ms>=? AND started_ms<?` + filter + ` GROUP BY 1,key_hash,model`
 	lo := (from + 59999) / 60000 * 60000
 	hi := to / 60000 * 60000
-	args = append(args, lo, hi)
+	q := edge + " UNION ALL " + edge
+	args := append([]any{from, min(lo, to)}, filterArgs...)
+	args = append(args, max(lo, hi), to)
+	args = append(args, filterArgs...)
 	// The stored unknown count includes failures. Only mixed minutes with
 	// missing usage need a lookup to determine which requests lack counters.
 	q += ` UNION ALL SELECT minute_ms,key_hash,model,calls,success,failures,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,unknown_usage,total_duration_ms,last_seen_ms,

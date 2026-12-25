@@ -13,7 +13,78 @@ import (
 
 	"cliproxy-portal/internal/cpamp"
 	"cliproxy-portal/internal/relay"
+	"cliproxy-portal/internal/store"
 )
+
+type globalHistoryCPAMP struct{ *incrementalModelCPAMP }
+
+func (f globalHistoryCPAMP) Analytics(ctx context.Context, req cpamp.AnalyticsRequest) (cpamp.AnalyticsResponse, error) {
+	value, err := f.incrementalModelCPAMP.Analytics(ctx, req)
+	value.GeneratedAtMS = req.NowMS
+	if req.Include.Timeline {
+		n := value.Summary.TotalCalls
+		value.Timeline = []cpamp.UsageTimelinePoint{{BucketMS: f.rows[0].TimestampMS, Calls: n, Success: n}}
+	}
+	return value, err
+}
+
+func TestGlobalUsageReusesCompleteHistoryAndKeepsSnapshotCutoff(t *testing.T) {
+	ctx := t.Context()
+	fake := globalHistoryCPAMP{&incrementalModelCPAMP{}}
+	k, u := parityKeys(t, fake, "usage")
+	k.Relay, _ = relay.Open("http://127.0.0.1", "secret", true)
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	k.Now = func() time.Time { return now }
+	at := now.Add(-48 * time.Hour)
+	hash := cpamp.HashAPIKey("usage")
+	// Only the second page has the matching trace. Another key reused the
+	// second trace ID, so that gateway failure must still count separately.
+	for i := 0; i <= actualModelPageSize; i++ {
+		fake.rows = append(fake.rows, cpamp.EventRow{
+			EventHash: fmt.Sprint(i + 1), TimestampMS: at.Add(time.Duration(i) * time.Millisecond).UnixMilli(),
+			APIKeyHash: hash, ResolvedModel: "model", TotalTokens: 1,
+		})
+	}
+	fake.rows[0].RequestID = "matched"
+	fake.rows[1].RequestID, fake.rows[1].APIKeyHash = "missing", "other"
+	for _, id := range []string{"matched", "missing"} {
+		if err := k.Store.SaveGatewayRequestTiming(ctx, store.GatewayRequestTiming{
+			ID: id, UserID: u.ID, APIKeyHash: hash, CPARequestID: id, StartedAt: at,
+			EndedAt: at.Add(time.Second), TotalMS: 1000, StatusCode: 502, FailureReason: "idle_timeout",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(refresh bool, wantReads int) cpamp.AnalyticsResponse {
+		t.Helper()
+		before := len(fake.requests)
+		value, err := k.globalUsage(ctx, now.Add(-7*24*time.Hour), now, 0, false, refresh)
+		if err != nil || value.RequestLogNote != "" || value.ModelStatsNote != "" || value.PortalOnly ||
+			value.Summary.TotalCalls != actualModelPageSize+2 || value.Summary.FailureCalls != 2 ||
+			value.Summary.TotalTokens != actualModelPageSize+1 {
+			t.Fatalf("incorrect totals: %+v, %q, %q, %v", value.Summary, value.RequestLogNote, value.ModelStatsNote, err)
+		}
+		if got := len(fake.requests) - before; got != wantReads {
+			t.Fatalf("got %d CPAMP reads, want %d", got, wantReads)
+		}
+		return value
+	}
+	first := read(false, 2)
+	changes := make(usageChanges)
+	changes.add(hash, now.Add(time.Second).UnixMilli())
+	k.invalidateUsage(changes)
+	now = now.Add(30 * time.Second)
+	if read(false, 0).WindowToMS != first.WindowToMS {
+		t.Fatal("newer CPR traffic advanced an already cached window")
+	}
+	changes.add(hash, at.UnixMilli())
+	k.invalidateUsage(changes)
+	read(false, 1)
+	now = now.Add(k.CacheTTL + time.Second)
+	read(false, 1)
+	read(true, 2)
+	read(false, 0)
+}
 
 func TestRelayUsageCacheScopeAndInFlightInvalidation(t *testing.T) {
 	ctx := t.Context()

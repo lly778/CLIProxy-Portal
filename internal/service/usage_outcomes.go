@@ -55,7 +55,10 @@ func (s *usageOutcomeSnapshot) removeGroup(group string) {
 	delete(s.rows, group)
 }
 
-func (k *Keys) incrementUsageOutcomes(ctx context.Context, users []string, global bool, req cpamp.AnalyticsRequest, refresh bool) (*domain.RequestLogData, error) {
+func (k *Keys) incrementUsageOutcomes(ctx context.Context, users []string, global bool, req cpamp.AnalyticsRequest, refresh bool, history *outcomeHistory) (*domain.RequestLogData, error) {
+	if k.Store == nil {
+		return nil, nil
+	}
 	users = append([]string(nil), users...)
 	sort.Strings(users)
 	raw, _ := json.Marshal(struct {
@@ -146,12 +149,11 @@ func (k *Keys) incrementUsageOutcomes(ctx context.Context, users []string, globa
 	}
 	work := domain.RequestLogData{}
 	for id, r := range next.rows {
-		due := r.RequestID != "" && (r.CheckedMS == 0 || now.UnixMilli()-r.CheckedMS >= int64(time.Hour/time.Millisecond) || len(r.Upstream) == 0 && now.UnixMilli()-r.CheckedMS >= int64(time.Minute/time.Millisecond))
-		if full || changed[id] || due {
+		if full || changed[id] || failureCheckDue(r, now.UnixMilli()) {
 			work.Failures = append(work.Failures, r)
 		}
 	}
-	if err = k.reconcileRequestFailures(ctx, &work, full); err != nil {
+	if err = k.reconcileRequestFailures(ctx, &work, refresh || history != nil && history.complete, history); err != nil {
 		return nil, err
 	}
 	for _, r := range work.Failures {

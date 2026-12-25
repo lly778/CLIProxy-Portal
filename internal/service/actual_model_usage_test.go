@@ -48,7 +48,7 @@ func TestActualModelUsagePaginatesAliasesAndPreservesAnalytics(t *testing.T) {
 		{APIKeyHash: "active", RequestedModel: "gpt-6-sol", Model: "gpt-6-sol", TotalTokens: 10, Failed: true},
 	}}}}}
 	req := cpamp.AnalyticsRequest{FromMS: 1, ToMS: 200, NowMS: 200, TimeZone: "Asia/Shanghai", Filters: cpamp.AnalyticsFilters{APIKeyHashes: []string{"historical", "active"}}}
-	got := NewKeys(nil, fake).actualModelUsage(t.Context(), req, initial, 1)
+	got := NewKeys(nil, fake).actualModelUsage(t.Context(), req, initial, 1, false, nil)
 	want := []cpamp.ModelUsageStat{
 		{Model: "gpt-6.1-sol", Calls: 3, SuccessCalls: 3, SuccessRate: 1, TotalTokens: 90},
 		{Model: "未记录实际模型", Calls: 1, FailureCalls: 1, TotalTokens: 10},
@@ -99,7 +99,7 @@ func TestActualModelUsageNeverShowsPartialOrRequestedRankings(t *testing.T) {
 				initial.Events.NextBeforeID = 2
 				fake.pages = []cpamp.AnalyticsResponse{{Events: initial.Events}}
 			}
-			got := NewKeys(nil, fake).actualModelUsage(t.Context(), cpamp.AnalyticsRequest{}, initial, 0)
+			got := NewKeys(nil, fake).actualModelUsage(t.Context(), cpamp.AnalyticsRequest{}, initial, 0, false, nil)
 			if len(got.ModelStats) != 0 || got.ModelStatsNote == "" || got.Events != nil {
 				t.Fatalf("partial ranking leaked: %+v", got)
 			}
@@ -111,7 +111,7 @@ func TestActualModelUsageNeverShowsPartialOrRequestedRankings(t *testing.T) {
 }
 
 func TestActualModelUsageCompleteEmptyRange(t *testing.T) {
-	got := NewKeys(nil, &actualModelCPAMP{}).actualModelUsage(t.Context(), cpamp.AnalyticsRequest{}, cpamp.AnalyticsResponse{Summary: &cpamp.UsageSummary{}, Events: &cpamp.EventsResponse{}}, 0)
+	got := NewKeys(nil, &actualModelCPAMP{}).actualModelUsage(t.Context(), cpamp.AnalyticsRequest{}, cpamp.AnalyticsResponse{Summary: &cpamp.UsageSummary{}, Events: &cpamp.EventsResponse{}}, 0, false, nil)
 	if got.ModelStatsNote != "" || len(got.ModelStats) != 0 {
 		t.Fatalf("empty range: %+v", got)
 	}

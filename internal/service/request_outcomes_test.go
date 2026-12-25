@@ -57,7 +57,7 @@ func TestFailureReconciliationUsesOnlyAffectedWindowAndExactIDs(t *testing.T) {
 	k := NewKeys(st, fake)
 	k.Now = func() time.Time { return now }
 	data := domain.RequestLogData{Failures: []domain.GatewayFailure{{ID: "failure", UserID: "a", APIKeyHash: "key", RequestID: "request", StartedMS: at, EndedMS: at + 61000}}}
-	if err := k.reconcileRequestFailures(t.Context(), &data, false); err != nil {
+	if err := k.reconcileRequestFailures(t.Context(), &data, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(fake.queries) != 1 || len(fake.queries[0].Filters.APIKeyHashes) != 1 || fake.queries[0].Filters.APIKeyHashes[0] != "key" || fake.queries[0].Include.Summary || fake.queries[0].Include.Timeline || fake.queries[0].FromMS != at-1000 || fake.queries[0].ToMS != at+66000 {
@@ -66,7 +66,7 @@ func TestFailureReconciliationUsesOnlyAffectedWindowAndExactIDs(t *testing.T) {
 	if len(data.Failures[0].Upstream) != 1 || data.Failures[0].Upstream[0].Hash != "event" {
 		t.Fatal("matched a different request")
 	}
-	if err := k.reconcileRequestFailures(t.Context(), &data, false); err != nil || len(fake.queries) != 1 {
+	if err := k.reconcileRequestFailures(t.Context(), &data, false, nil); err != nil || len(fake.queries) != 1 {
 		t.Fatal("known reconciliation was queried again")
 	}
 }
@@ -79,7 +79,7 @@ func TestFailureReconciliationReplacesStandaloneFailureWhenUpstreamArrives(t *te
 	k := NewKeys(st, fake)
 	k.Now = func() time.Time { return now }
 	data := domain.RequestLogData{Failures: []domain.GatewayFailure{{ID: "late", UserID: "a", APIKeyHash: "key", RequestID: "request", StartedMS: at, EndedMS: at + 61000}}}
-	if err := k.reconcileRequestFailures(t.Context(), &data, false); err != nil {
+	if err := k.reconcileRequestFailures(t.Context(), &data, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	deltas := requestLogDeltas(&data, at, at+3600000)
@@ -88,11 +88,38 @@ func TestFailureReconciliationReplacesStandaloneFailureWhenUpstreamArrives(t *te
 	}
 	now = now.Add(2 * time.Minute)
 	fake.events = []cpamp.EventRow{{EventHash: "late-event", RequestID: "request", APIKeyHash: "key", TimestampMS: at + 1000}}
-	if err := k.reconcileRequestFailures(t.Context(), &data, false); err != nil {
+	if err := k.reconcileRequestFailures(t.Context(), &data, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	deltas = requestLogDeltas(&data, at, at+3600000)
 	if len(fake.queries) != 2 || len(deltas) != 1 || deltas[0].calls != 0 || deltas[0].success != -1 || deltas[0].failed != 1 {
 		t.Fatal("late upstream row was counted as another request")
+	}
+}
+
+func TestFailureHistoryRequiresCompleteCoverage(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	at := now.Add(-48 * time.Hour).UnixMilli()
+	r := domain.GatewayFailure{RequestID: "trace", APIKeyHash: "key", StartedMS: at, EndedMS: at + 1000, GeneratedMS: 42, CheckedMS: now.Add(-2 * time.Minute).UnixMilli()}
+	h := &outcomeHistory{from: at - 1000, to: at + 6000, generated: 42, keys: []string{"key"}}
+	if h.covers(r) {
+		t.Fatal("incomplete history used to classify a missing trace")
+	}
+	h.complete = true
+	if !h.covers(r) {
+		t.Fatal("full history not reused")
+	}
+	for _, change := range []func(*outcomeHistory){
+		func(h *outcomeHistory) { h.from++ }, func(h *outcomeHistory) { h.to-- },
+		func(h *outcomeHistory) { h.generated-- }, func(h *outcomeHistory) { h.keys = []string{"other"} },
+	} {
+		partial := *h
+		change(&partial)
+		if partial.covers(r) {
+			t.Fatal("partial, stale or differently scoped history accepted")
+		}
+	}
+	if failureCheckDue(r, now.UnixMilli()) || !failureCheckDue(r, now.Add(time.Hour).UnixMilli()) {
+		t.Fatal("historical misses must follow hourly reconciliation")
 	}
 }

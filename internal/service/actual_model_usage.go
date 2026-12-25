@@ -12,7 +12,7 @@ const actualModelPageSize = 5000
 // actualModelUsage maintains compact model statistics between refreshes. A
 // first read, periodic reconciliation, manual refresh or failed delta check
 // walks the entire selected range. Incomplete rankings are never published.
-func (k *Keys) actualModelUsage(ctx context.Context, req cpamp.AnalyticsRequest, value cpamp.AnalyticsResponse, previewLimit int, forceFull ...bool) cpamp.AnalyticsResponse {
+func (k *Keys) actualModelUsage(ctx context.Context, req cpamp.AnalyticsRequest, value cpamp.AnalyticsResponse, previewLimit int, forceFull bool, history *outcomeHistory) cpamp.AnalyticsResponse {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	page := value.Events
@@ -28,8 +28,7 @@ func (k *Keys) actualModelUsage(ctx context.Context, req cpamp.AnalyticsRequest,
 	if page == nil || value.Summary == nil || rawModelHistoryDeleted(value) {
 		return unavailable()
 	}
-	forced := len(forceFull) > 0 && forceFull[0]
-	if !forced {
+	if !forceFull {
 		if previous := k.currentActualModelSnapshot(req); previous != nil {
 			if next, ok := k.incrementActualModels(ctx, req, value, previous); ok {
 				value.ModelStats = next.models()
@@ -46,6 +45,9 @@ func (k *Keys) actualModelUsage(ctx context.Context, req cpamp.AnalyticsRequest,
 	for pages := 0; ; pages++ {
 		for _, event := range page.Items {
 			next.addFull(event)
+			if history != nil && next.rows != nil {
+				history.add(event)
+			}
 		}
 		if !page.HasMore {
 			break
@@ -63,6 +65,9 @@ func (k *Keys) actualModelUsage(ctx context.Context, req cpamp.AnalyticsRequest,
 	}
 	if !next.matches(value.Summary) {
 		return unavailable()
+	}
+	if history != nil && next.rows != nil && (value.Events.TotalCount == 0 || value.Events.TotalCount == next.calls) {
+		history.complete = true
 	}
 	value.ModelStats = next.models()
 	value.ModelStatsReconcileAtMS = next.fullAt.Add(actualModelReconcile).UnixMilli()

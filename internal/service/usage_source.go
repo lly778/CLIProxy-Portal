@@ -102,7 +102,7 @@ func (k *Keys) queryUsageAnalytics(ctx context.Context, req cpamp.AnalyticsReque
 	}
 	// History cursors and incremental pages must always read the selected records.
 	if req.Include.EventsPage != nil && (req.Include.EventsPage.BeforeMS != nil || req.Include.EventsPage.BeforeID != nil) {
-		return k.fetchUsageSource(ctx, req)
+		return k.fetchUsageSource(ctx, req, true)
 	}
 	rangeKey := analyticsRangeKey(k.Now(), time.UnixMilli(req.FromMS), time.UnixMilli(req.ToMS))
 	key := rangeKey + ":" + usageSourceKey(req)
@@ -178,7 +178,7 @@ func (k *Keys) queryUsageAnalytics(ctx context.Context, req cpamp.AnalyticsReque
 		go func() {
 			fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
 			defer cancel()
-			value, err := k.fetchUsageSource(fetchCtx, req)
+			value, err := k.fetchUsageSource(fetchCtx, req, true)
 			if err == nil {
 				err = fetchCtx.Err()
 			}
@@ -278,7 +278,7 @@ func (k *Keys) displayUsage(ctx context.Context, req cpamp.AnalyticsRequest, ref
 	return *local, nil
 }
 
-func (k *Keys) fetchUsageSource(ctx context.Context, req cpamp.AnalyticsRequest) (value cpamp.AnalyticsResponse, err error) {
+func (k *Keys) fetchUsageSource(ctx context.Context, req cpamp.AnalyticsRequest, includeLocal bool) (value cpamp.AnalyticsResponse, err error) {
 	defer func() {
 		if recover() != nil {
 			value = cpamp.AnalyticsResponse{}
@@ -299,7 +299,7 @@ func (k *Keys) fetchUsageSource(ctx context.Context, req cpamp.AnalyticsRequest)
 			}
 		}
 	}
-	if err == nil && (k.AGY != nil || k.Relay != nil) {
+	if err == nil && includeLocal && (k.AGY != nil || k.Relay != nil) {
 		value.AGYSource, err = k.readAGYUsage(ctx, req)
 	}
 	return value, err

@@ -849,7 +849,7 @@ func (k *Keys) usage(ctx context.Context, userID string, from, to time.Time, eve
 		if !overview {
 			req.Include.EventsPage.Limit = k.actualModelInitialPageSize(req, refresh)
 		}
-		value, err := k.queryUsageForRequestLog(fetchCtx, req, userID, refresh)
+		value, err := k.queryUsageForRequestLog(fetchCtx, req, userID, refresh, !overview)
 		if err != nil {
 			return cpamp.AnalyticsResponse{}, err
 		}
@@ -857,9 +857,7 @@ func (k *Keys) usage(ctx context.Context, userID string, from, to time.Time, eve
 		if value.PortalOnly {
 			return k.annotateRequestFailures(fetchCtx, value)
 		}
-		value = usageStatusFromTimeline(value)
 		if !overview {
-			value = k.actualModelUsage(fetchCtx, req, value, 100, refresh)
 			value = k.withUsageTimings(fetchCtx, cacheKey, userID, req, value, refresh)
 		}
 		value.WindowFromMS, value.WindowToMS = req.FromMS, req.ToMS
@@ -943,7 +941,7 @@ func (k *Keys) globalUsage(ctx context.Context, from, to time.Time, events int, 
 	if overview {
 		req := cpamp.AnalyticsRequest{FromMS: from.UnixMilli(), ToMS: to.UnixMilli(), NowMS: k.Now().UnixMilli(), TimeZone: "Asia/Shanghai", Include: cpamp.AnalyticsInclude{Summary: true, APIKeyStats: true, Granularity: granularity}}
 		return k.loadScopedAnalytics(ctx, "global:overview:"+analyticsRangeKey(k.Now(), from, to), k.usageScope(from, to, nil), refresh, func(ctx context.Context) (cpamp.AnalyticsResponse, error) {
-			value, err := k.queryUsageForRequestLog(ctx, req, "", refresh)
+			value, err := k.queryUsageForRequestLog(ctx, req, "", refresh, false)
 			if err != nil {
 				return value, err
 			}
@@ -952,11 +950,14 @@ func (k *Keys) globalUsage(ctx context.Context, from, to time.Time, events int, 
 		})
 	}
 	cacheKey := "global:usage:" + analyticsRangeKey(k.Now(), from, to)
-	value, err := k.loadScopedAnalytics(ctx, cacheKey, k.usageScope(from, to, nil), refresh, func(fetchCtx context.Context) (cpamp.AnalyticsResponse, error) {
+	// Keep the same snapshot cutoff as CPA for the page TTL. A CPR receipt
+	// inside this window still invalidates it, unlike a newer request.
+	scope := usageScope{fromMS: from.UnixMilli(), toMS: to.UnixMilli()}
+	value, err := k.loadScopedAnalytics(ctx, cacheKey, scope, refresh, func(fetchCtx context.Context) (cpamp.AnalyticsResponse, error) {
 		req := cpamp.AnalyticsRequest{FromMS: from.UnixMilli(), ToMS: to.UnixMilli(), NowMS: k.Now().UnixMilli(), TimeZone: "Asia/Shanghai", Include: cpamp.AnalyticsInclude{Summary: true, APIKeyStats: true, Granularity: granularity}}
 		req.Include.Timeline = true
 		req.Include.EventsPage = &cpamp.EventsPage{Limit: k.actualModelInitialPageSize(req, refresh)}
-		value, err := k.queryUsageForRequestLog(fetchCtx, req, "", refresh)
+		value, err := k.queryUsageForRequestLog(fetchCtx, req, "", refresh, true)
 		if err != nil {
 			return cpamp.AnalyticsResponse{}, err
 		}
@@ -964,8 +965,6 @@ func (k *Keys) globalUsage(ctx context.Context, from, to time.Time, events int, 
 		if value.PortalOnly {
 			return k.annotateRequestFailures(fetchCtx, value)
 		}
-		value = usageStatusFromTimeline(value)
-		value = k.actualModelUsage(fetchCtx, req, value, 100, refresh)
 		value = k.withUsageTimings(fetchCtx, cacheKey, "", req, value, refresh)
 		value.WindowFromMS, value.WindowToMS = req.FromMS, req.ToMS
 		// Preserve the request-status summary used by CPAMP's timeline and

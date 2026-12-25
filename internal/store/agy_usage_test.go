@@ -35,6 +35,16 @@ func TestAGYUsageBoundariesAndKeyIsolation(t *testing.T) {
 	if calls != 3 || tokens != 9 {
 		t.Fatalf("boundary aggregation: %d calls %d tokens", calls, tokens)
 	}
+	for _, span := range []struct{ start, end, want int64 }{{1, 11, 1}, {0, 11, 2}, {10, 61, 2}, {10, 121, 4}, {0, 120, 4}} {
+		rows, err := s.AGYAggregates(ctx, base.UnixMilli()+span.start*1000, base.UnixMilli()+span.end*1000, []string{"key-a"}, "agy/model")
+		var got int64
+		for _, row := range rows {
+			got += row.Calls
+		}
+		if err != nil || got != span.want {
+			t.Fatalf("range [%d,%d): got %d calls, want %d: %v", span.start, span.end, got, span.want, err)
+		}
+	}
 	rows, e = s.AGYAggregates(ctx, base.UnixMilli(), base.Add(3*time.Minute).UnixMilli(), []string{"key-a"}, "agy/unrelated")
 	if e != nil || len(rows) != 0 {
 		t.Fatal("model filter expanded to unrelated usage", e)
