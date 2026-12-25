@@ -499,7 +499,7 @@ func (k *Keys) Issue(ctx context.Context, user domain.User) (string, domain.APIK
 		return "", domain.APIKey{}, fmt.Errorf("写入 Key 别名失败: %w", err)
 	}
 	var added string
-	if k.Relay.Active() {
+	if k.Relay != nil {
 		added, err = k.Relay.Register(ctx, secret, alias)
 		if err != nil {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -611,6 +611,9 @@ func (k *Keys) TestKey(ctx context.Context, userID string) ([]cpamp.Model, error
 	result, err := k.modelsWithAPIKey(ctx, raw)
 	if err != nil {
 		return nil, errors.New("Key 已存在，但当前模型接口测试失败")
+	}
+	if k.Relay.Active() {
+		return k.VisibleModels(ctx, result.Data)
 	}
 	return result.Data, nil
 }
@@ -1308,6 +1311,10 @@ func (k *Keys) OAuthModelSettings(ctx context.Context, channels ...string) ([]OA
 }
 
 func (k *Keys) readOAuthModelSettings(ctx context.Context, channel string) ([]OAuthModelSetting, []string, error) {
+	if channel == "cpr" {
+		v, e := k.relayView(ctx)
+		return v.models, nil, e
+	}
 	if channel == "agy" {
 		return k.agyModelSettings(ctx)
 	}
@@ -1360,6 +1367,10 @@ func (k *Keys) OAuthModelAliases(ctx context.Context, channels ...string) ([]cpa
 }
 
 func (k *Keys) readOAuthModelAliases(ctx context.Context, channel string) ([]cpamp.OAuthModelAlias, string, error) {
+	if channel == "cpr" {
+		v, e := k.relayView(ctx)
+		return v.aliases, "", e
+	}
 	if channel == "agy" {
 		return k.agyAliases(ctx)
 	}
@@ -1435,7 +1446,24 @@ func (k *Keys) readHiddenModelAliases(ctx context.Context) (map[string]bool, err
 // as the public gateway applies to GET /v1/models.
 func (k *Keys) VisibleModels(ctx context.Context, models []cpamp.Model) ([]cpamp.Model, error) {
 	if k.Relay.Active() {
-		return models, nil
+		policy, e := k.Store.RelayPolicy(ctx)
+		if e != nil {
+			return nil, e
+		}
+		var visible []cpamp.Model
+		seen := map[string]bool{}
+		for _, m := range models {
+			for _, name := range append([]string{m.ID}, policy[strings.ToLower(m.ID)].Aliases...) {
+				_, blocked := policy.Resolve(name)
+				if blocked || seen[name] {
+					continue
+				}
+				seen[name] = true
+				m.ID = name
+				visible = append(visible, m)
+			}
+		}
+		return visible, nil
 	}
 	models = k.RestoreSchedulableModels(ctx, models)
 	hidden, err := k.HiddenModelAliases(ctx)
@@ -2216,6 +2244,13 @@ func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 		k.reconcileStatus = ReconcileStatus{CheckedAt: k.Now().UTC(), Retrying: resultErr != nil}
 		k.reconcileStatusMu.Unlock()
 	}()
+	k.routeMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			k.routeMu.Unlock()
+		}
+	}()
 	current, err := k.CPAMP.ListAPIKeys(ctx)
 	if err != nil {
 		return err
@@ -2240,6 +2275,17 @@ func (k *Keys) Reconcile(ctx context.Context) (resultErr error) {
 		activeByHash[v.Hash] = v
 		activeHashes = append(activeHashes, v.Hash)
 	}
+	if k.Relay != nil && len(activeHashes) > 0 {
+		// Verify both inventories without re-enabling or recreating externally revoked keys.
+		relayErr := k.checkRelayKeys(ctx, false, false)
+		defer func() {
+			if resultErr == nil {
+				resultErr = relayErr
+			}
+		}()
+	}
+	locked = false
+	k.routeMu.Unlock()
 	if len(activeHashes) == 0 {
 		k.lastSeenSyncAt = k.Now().UTC()
 		return nil

@@ -699,8 +699,20 @@ func (s *Server) adminRegistration(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminUpstreams(w http.ResponseWriter, r *http.Request) {
 	if s.Keys.Relay.Active() {
+		r = r.WithContext(cpamp.WithUpstreamReadCache(r.Context()))
 		v := webui.AdminUpstreamsView{LayoutView: s.layout(currentUser(r), currentToken(r), "上游管理", "admin-upstreams"), Channel: "codex", HideChannel: true}
 		s.loadRelay(r, &v)
+		if msg := r.URL.Query().Get("msg"); msg != "" {
+			v.Relay.Notice = msg
+		}
+		s.loadOAuthPresetViews(r, &v)
+		v.PresetCardOrder, v.PresetLayoutError = s.upstreamCardOrder(r.Context(), "presets")
+		channels, _ := s.Keys.OAuthChannels(r.Context())
+		for _, ch := range channels {
+			panel := webui.AdminUpstreamsView{LayoutView: v.LayoutView, Channel: ch, ChannelLabel: service.OAuthChannelLabel(ch), SupportsReasoning: true}
+			s.loadUpstreamModelView(r, &panel)
+			v.CompatibleModelPanels = append(v.CompatibleModelPanels, panel)
+		}
 		s.loadClientModelView(r, &v)
 		s.loadAGYView(r, &v)
 		_ = s.UI.Render(w, webui.PageAdminUpstreams, v)

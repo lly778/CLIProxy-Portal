@@ -566,7 +566,7 @@ type RelayAccount struct {
 }
 type RelayPanel struct {
 	Active, Ready, KeysKnown bool
-	Error, Notice, Mapping   string
+	Error, Notice            string
 	Revision                 int64
 	Profiles                 map[string]string
 	Accounts                 []RelayAccount

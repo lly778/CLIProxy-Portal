@@ -74,6 +74,9 @@ func (s *Server) loadOAuthPresetViews(r *http.Request, v *webui.AdminUpstreamsVi
 		var snapshot service.OAuthPresetSnapshot
 		row := webui.OAuthPresetView{ID: preset.ID, Name: preset.Name, UpdatedAt: s.formatTime(preset.UpdatedAt), Summary: "预设内容无法解析"}
 		if json.Unmarshal([]byte(preset.Payload), &snapshot) == nil && service.ValidateOAuthPresetFormat(snapshot) == nil {
+			if !s.Keys.PresetForBackend(snapshot) {
+				continue
+			}
 			row.Applied = currentErr == nil && service.OAuthPresetSnapshotsEqual(current, snapshot)
 			sort.SliceStable(snapshot.Channels, func(i, j int) bool {
 				return service.UpstreamChannelLess(snapshot.Channels[i].Channel, snapshot.Channels[j].Channel)

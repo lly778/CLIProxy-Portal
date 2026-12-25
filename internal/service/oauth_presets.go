@@ -55,7 +55,7 @@ func (k *Keys) oauthChannelPresetSnapshot(ctx context.Context, channel string) (
 		return OAuthChannelPreset{}, err
 	}
 	caps := map[string]string{}
-	if channel == "codex" || channel == "antigravity" || channel == "agy" || IsCompatibleChannel(channel) {
+	if channel == "cpr" || channel == "codex" || channel == "antigravity" || channel == "agy" || IsCompatibleChannel(channel) {
 		caps, _, err = k.OAuthReasoningCaps(ctx, channel)
 		if err != nil {
 			return OAuthChannelPreset{}, err
@@ -200,7 +200,7 @@ func (k *Keys) validateOAuthChannelPreset(ctx context.Context, snapshot OAuthCha
 	if err := validateOAuthAliasNames(settings, snapshot.Aliases); err != nil {
 		return fmt.Errorf("预设中的模型别名无效：%w", err)
 	}
-	if channel != "codex" && channel != "antigravity" && channel != "agy" && !IsCompatibleChannel(channel) && len(snapshot.ReasoningCaps) > 0 {
+	if channel != "cpr" && channel != "codex" && channel != "antigravity" && channel != "agy" && !IsCompatibleChannel(channel) && len(snapshot.ReasoningCaps) > 0 {
 		return errors.New("该渠道暂不支持思考强度上限")
 	}
 	for id, cap := range snapshot.ReasoningCaps {
@@ -217,6 +217,9 @@ func (k *Keys) applyOAuthChannelPreset(ctx context.Context, snapshot OAuthChanne
 	channel, err := oauthPresetChannel(snapshot)
 	if err != nil {
 		return err
+	}
+	if channel == "cpr" {
+		return k.applyRelayChannel(ctx, snapshot)
 	}
 	if channel == "agy" {
 		return k.applyAGYChannel(ctx, snapshot)

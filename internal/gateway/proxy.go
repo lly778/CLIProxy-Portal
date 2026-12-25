@@ -154,6 +154,26 @@ func (g *Gateway) serveProtectedHTTP(w http.ResponseWriter, r *http.Request) {
 			meter = newRelayMeter(r, measurement, capture)
 			defer meter.finish()
 		}
+		cleanup, policyErr := g.applyRelayPolicy(r, measurement)
+		if cleanup != nil {
+			defer cleanup()
+		}
+		if policyErr != nil {
+			status := 400
+			msg := "无法读取模型或思考强度"
+			if errors.Is(policyErr, errRelayDisabled) {
+				status = 403
+				msg = policyErr.Error()
+			}
+			if measurement != nil {
+				measurement.failure("model_policy", status)
+			}
+			if capture != nil {
+				capture.status = status
+			}
+			http.Error(w, msg, status)
+			return
+		}
 	} else {
 		identityCleanup, identityErr := g.applyCodexIdentityCompatibility(r)
 		if identityCleanup != nil {
@@ -556,6 +576,20 @@ func (g *Gateway) mergeModelList(resp *http.Response, viaRelay bool) error {
 		return errors.New("model list exceeds filtering limit")
 	}
 	var hidden map[string]bool
+	if viaRelay {
+		p, e := g.store.RelayPolicy(resp.Request.Context())
+		if e != nil {
+			return e
+		}
+		data, e = relayModelList(data, p)
+		if e != nil {
+			return e
+		}
+		resp.ContentLength = int64(len(data))
+		resp.Header.Set("Content-Length", fmt.Sprint(len(data)))
+		resp.Header.Del("ETag")
+		resp.Header.Set("Cache-Control", "no-store")
+	}
 	if !viaRelay {
 		hidden, err = g.keys.HiddenModelAliases(resp.Request.Context())
 	}

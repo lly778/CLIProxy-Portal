@@ -8,7 +8,7 @@
 {{if and (ne .Channel "agy") (not .HideChannel)}}<div class="section-gap">{{template "upstream-credentials" .}}</div>{{end}}
 {{end}}{{else}}{{if and (ne .Channel "agy") (not .HideChannel)}}<div class="section-gap">{{template "upstream-credentials" .}}</div>{{end}}{{end}}
 {{template "agy-settings" .}}
-{{if not (and .Relay .Relay.Active)}}{{template "upstream-presets" .}}{{end}}
+{{template "upstream-presets" .}}
 {{template "client-model-settings" .}}
 </div>
 {{end}}
@@ -175,7 +175,7 @@
   {{if and (not .Ready) (not .Error)}}<p class="alert warning">CPR 暂无可用上游账号，请先在 CPR 管理页添加并启用账号。</p>{{end}}
   <div class="section-head compact">
     <div><strong>codex-proxy-rs</strong><p class="muted small">上游账号 {{len .Accounts}} 个{{if .KeysKnown}} · 客户端 Key {{.Keys}} 个，已启用 {{.Enabled}} 个{{end}}</p></div>
-    <form method="post" action="/admin/relay"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button class="button secondary" name="action" value="sync">同步缺失的 Key 到 CPR</button></form>
+    <form method="post" action="/admin/relay"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button class="button secondary" name="action" value="sync">补齐 CPR 缺失的 Key</button></form>
   </div>
   {{range .Accounts}}
     <article class="upstream-row">
@@ -188,15 +188,10 @@
       </form>
     </article>
   {{end}}
-  {{if .Mapping}}
+  <p class="muted small">领取和撤销 Key 同时作用于 CPA 与 CPR。{{if .Active}}模型启停、别名和思考强度上限在下方「配置模型与预设」中设置。{{end}}</p>
+  {{if .Profiles}}
   <details class="section-gap">
-    <summary>CPR 模型映射与提供商配置</summary>
-    <p class="muted small">按 JSON 格式编辑。模型映射的键为客户端名称，值为上游模型名。切换到 CPR 后，可在下方「客户端模型同步」设置默认思考强度。</p>
-    <form method="post" action="/admin/relay">
-      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="revision" value="{{.Revision}}">
-      <label>模型映射<textarea name="content" rows="5" spellcheck="false" required>{{.Mapping}}</textarea></label>
-      <button class="button secondary" name="action" value="settings">保存模型映射</button>
-    </form>
+    <summary>CPR 提供商请求配置</summary>
     {{range $provider,$content := .Profiles}}
     <form method="post" action="/admin/relay" class="section-gap">
       <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="revision" value="{{$.Relay.Revision}}"><input type="hidden" name="provider" value="{{$provider}}">

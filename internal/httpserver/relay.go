@@ -71,8 +71,6 @@ func (s *Server) loadRelay(r *http.Request, v *webui.AdminUpstreamsView) {
 		return
 	}
 	p.Revision = cfg.Revision
-	b, _ := json.MarshalIndent(cfg.Mapping, "", "  ")
-	p.Mapping = string(b)
 	p.Profiles = map[string]string{}
 	for name, profile := range cfg.Profiles {
 		b, _ := json.MarshalIndent(profile, "", "  ")
@@ -117,6 +115,10 @@ func (s *Server) adminRelay(w http.ResponseWriter, r *http.Request) {
 		revision, e := strconv.ParseInt(r.PostForm.Get("revision"), 10, 64)
 		if e != nil {
 			http.Error(w, "配置版本无效", 400)
+			return
+		}
+		if r.PostForm.Get("provider") == "" {
+			http.Error(w, "请指定提供商", 400)
 			return
 		}
 		err = remote.Edit(ctx, revision, r.PostForm.Get("provider"), r.PostForm.Get("content"))

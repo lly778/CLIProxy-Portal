@@ -184,7 +184,7 @@ func (s *Server) keyRevoke(w http.ResponseWriter, r *http.Request) {
 			s.renderKey(w, r, "无法建立撤销重试任务，请联系管理员", "", domain.APIKey{})
 			return
 		}
-		s.audit(r, u, "key.revoke.pending", key.ID, "等待 CPAMP 确认")
+		s.audit(r, u, "key.revoke.pending", key.ID, "等待上游确认")
 		s.renderKey(w, r, "", "撤销正在后台重试", domain.APIKey{})
 		return
 	}

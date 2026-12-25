@@ -92,6 +92,10 @@ func (s *Server) adminOAuthPresetEditor(w http.ResponseWriter, r *http.Request) 
 		presetEditorJSON(w, 400, map[string]string{"error": "调用预设内容无效"})
 		return
 	}
+	if !live && !creating && !s.Keys.PresetForBackend(snapshot) {
+		presetEditorJSON(w, 409, map[string]string{"error": "预设属于另一接入后端，请刷新页面"})
+		return
+	}
 	present, presenceErr := s.Keys.OAuthAccountChannels(r.Context())
 	if presenceErr != nil {
 		presetEditorJSON(w, 502, map[string]string{"error": "读取上游账号失败，请刷新配置后重试"})
@@ -170,7 +174,7 @@ func (s *Server) adminOAuthPresetEditor(w http.ResponseWriter, r *http.Request) 
 				catalogChanged = true
 			}
 			row := presetEditorModel{ID: model.ID, Enabled: exists && target.Enabled && model.WildcardRule == "", WildcardRule: model.WildcardRule, Aliases: []string{}, ReasoningCap: entry.ReasoningCaps[key], ReasoningLabels: map[string]string{}}
-			if entry.Channel == "codex" || entry.Channel == "antigravity" || entry.Channel == "agy" || service.IsCompatibleChannel(entry.Channel) {
+			if entry.Channel == "cpr" || entry.Channel == "codex" || entry.Channel == "antigravity" || entry.Channel == "agy" || service.IsCompatibleChannel(entry.Channel) {
 				for _, level := range service.OAuthReasoningLevels(entry.Channel, model) {
 					if level != "ultra" {
 						row.ReasoningLevels = append(row.ReasoningLevels, level)

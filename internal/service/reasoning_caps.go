@@ -44,6 +44,9 @@ func (k *Keys) OAuthReasoningCaps(ctx context.Context, channels ...string) (map[
 	}
 	if channel == "agy" {
 		return k.agyCaps(ctx)
+	} else if channel == "cpr" {
+		v, e := k.relayView(ctx)
+		return v.caps, "", e
 	}
 	if IsCompatibleChannel(channel) {
 		return k.readCompatibleCaps(ctx, channel)

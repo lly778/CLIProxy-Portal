@@ -3,8 +3,10 @@ package gateway
 import (
 	"cliproxy-portal/internal/cpamp"
 	"cliproxy-portal/internal/relay"
+	"cliproxy-portal/internal/store"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -104,5 +106,43 @@ func TestRelayLiveSwitch(t *testing.T) {
 	check(false)
 	if call("/v1/responses").Body.String() != "original" {
 		t.Fatal("not restored")
+	}
+}
+
+func TestRelayModelPolicy(t *testing.T) {
+	g, st, _ := captureGatewayForTest(t, "http://127.0.0.1")
+	p := store.RelayPolicy{"demo": {Hide: true, Aliases: []string{"alt"}, Cap: "medium"}, "off": {Disabled: true}}
+	if e := st.SaveRelayPolicy(context.Background(), p); e != nil {
+		t.Fatal(e)
+	}
+	for _, tc := range []struct{ body, want string }{
+		{`{"model":"demo"}`, ""},
+		{`{"model":"off"}`, ""},
+		{`{"model":"alt","reasoning":{"effort":"high","summary":"auto"}}`, `{"model":"alt","reasoning":{"effort":"medium","summary":"auto"}}`},
+		{`{"model":"alt","reasoning":{"effort":"low"}}`, `{"model":"alt","reasoning":{"effort":"low"}}`},
+		{`{"model":"alt"}`, `{"model":"alt","reasoning":{"effort":"medium"}}`},
+	} {
+		r := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(tc.body))
+		cleanup, e := g.applyRelayPolicy(r, nil)
+		if cleanup != nil {
+			defer cleanup()
+		}
+		if tc.want == "" {
+			if e != errRelayDisabled {
+				t.Fatal(e)
+			}
+			continue
+		}
+		if e != nil {
+			t.Fatal(e)
+		}
+		b, e := io.ReadAll(r.Body)
+		if e != nil || string(b) != tc.want {
+			t.Fatal(string(b), e)
+		}
+	}
+	data, e := relayModelList([]byte(`{"data":[{"id":"demo"},{"id":"off"}],"models":[{"slug":"demo"}]}`), p)
+	if e != nil || strings.Contains(string(data), "demo") || strings.Contains(string(data), "off") || !strings.Contains(string(data), "alt") {
+		t.Fatal(string(data), e)
 	}
 }

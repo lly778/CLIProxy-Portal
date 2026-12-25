@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,7 @@ type Remote struct {
 	admin    string
 	http     *http.Client
 	selected atomic.Bool
+	verified sync.Map // immutable key ID + last update -> hash only
 }
 
 func Open(endpoint, admin string, selected bool) (*Remote, error) {
@@ -137,8 +139,8 @@ func (r *Remote) AccountAction(ctx context.Context, id, action string) error {
 }
 
 type Entry struct {
-	ID, Prefix, Name string
-	Enabled          bool
+	ID, Prefix, Name, UpdatedAt string
+	Enabled                     bool
 }
 
 func (r *Remote) Entries(ctx context.Context) ([]Entry, error) {
@@ -182,6 +184,15 @@ func (r *Remote) Match(ctx context.Context, rows []Entry, raw string) (Entry, er
 		if row.Prefix == "" || !strings.HasPrefix(raw, row.Prefix) {
 			continue
 		}
+		// Portal keys share the same prefix. Avoid repeatedly reading the same
+		// credential for every other user in the inventory.
+		version := row.ID + "@" + row.UpdatedAt
+		if known, ok := r.verified.Load(version); ok {
+			if known == cpamp.HashAPIKey(raw) {
+				return row, nil
+			}
+			continue
+		}
 		var value struct{ PlaintextKey string }
 		if err := r.call(ctx, "/api/admin/client-keys/reveal?id="+url.QueryEscape(row.ID), nil, &value, ""); err != nil {
 			return Entry{}, err
@@ -189,6 +200,7 @@ func (r *Remote) Match(ctx context.Context, rows []Entry, raw string) (Entry, er
 		if value.PlaintextKey == "" {
 			return Entry{}, errors.New("CPR 未确认 Key 身份")
 		}
+		r.verified.Store(version, cpamp.HashAPIKey(value.PlaintextKey))
 		if raw == value.PlaintextKey {
 			return row, nil
 		}

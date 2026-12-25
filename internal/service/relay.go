@@ -12,7 +12,7 @@ import (
 	"cliproxy-portal/internal/domain"
 )
 
-// CPA owns issuance and reconciliation even while inference goes through CPR.
+// Both backends share portal-issued keys. CPA remains the reconciliation source.
 // A missing CPR account or partial inventory must never revoke a portal key.
 func (k *Keys) SwitchRelay(ctx context.Context, on bool) error {
 	k.routeMu.Lock()
@@ -20,6 +20,8 @@ func (k *Keys) SwitchRelay(ctx context.Context, on bool) error {
 	if k.Relay == nil {
 		return errors.New("未配置 CPR")
 	}
+	k.presetMu.Lock()
+	defer k.presetMu.Unlock()
 	if on == k.Relay.Active() {
 		return nil
 	}
@@ -38,7 +40,7 @@ func (k *Keys) SwitchRelay(ctx context.Context, on bool) error {
 		if !ready {
 			return errors.New("CPR 暂无可用的上游账号，请先在 CPR 添加并启用账号")
 		}
-		if err = k.checkRelayKeys(ctx, false); err != nil {
+		if err = k.checkRelayKeys(ctx, false, true); err != nil {
 			return err
 		}
 	} else {
@@ -57,9 +59,9 @@ func (k *Keys) SwitchRelay(ctx context.Context, on bool) error {
 func (k *Keys) SyncRelay(ctx context.Context) error {
 	k.routeMu.Lock()
 	defer k.routeMu.Unlock()
-	return k.checkRelayKeys(ctx, true)
+	return k.checkRelayKeys(ctx, true, false)
 }
-func (k *Keys) checkRelayKeys(ctx context.Context, create bool) error {
+func (k *Keys) checkRelayKeys(ctx context.Context, create, probe bool) error {
 	rows, err := k.Relay.Entries(ctx)
 	if err != nil {
 		return err
@@ -104,7 +106,7 @@ func (k *Keys) checkRelayKeys(ctx context.Context, create bool) error {
 	if missing+disabled > 0 {
 		return fmt.Errorf("CPR 缺少 %d 个 Key，停用 %d 个。请同步缺失的 Key 或检查停用状态", missing, disabled)
 	}
-	if !create {
+	if probe {
 		if example == "" {
 			return errors.New("尚无可验证的门户 Key")
 		}
@@ -125,7 +127,7 @@ func (k *Keys) removeRelayKey(ctx context.Context, raw string) error {
 	}
 	return k.Relay.Delete(ctx, row.ID)
 }
-func (k *Keys) relayCatalog(ctx context.Context) ([]ClientCatalogModel, error) {
+func (k *Keys) relayDefinitions(ctx context.Context) (map[string][]string, error) {
 	keys, e := k.CPAMP.ListAPIKeys(ctx)
 	if e != nil {
 		return nil, e
@@ -160,12 +162,30 @@ func (k *Keys) relayCatalog(ctx context.Context) ([]ClientCatalogModel, error) {
 			}
 		}
 	}
+	return declared, nil
+}
+func (k *Keys) relayCatalog(ctx context.Context) ([]ClientCatalogModel, error) {
+	declared, e := k.relayDefinitions(ctx)
+	if e != nil {
+		return nil, e
+	}
 	cfg, e := k.Relay.Settings(ctx)
 	if e != nil {
 		return nil, e
 	}
 	for alias, target := range cfg.Mapping {
-		declared[alias] = declared[target]
+		if levels, ok := declared[target]; ok && len(levels) > 0 {
+			declared[alias] = levels
+		}
+	}
+	policy, e := k.Store.RelayPolicy(ctx)
+	if e != nil {
+		return nil, e
+	}
+	for id := range declared {
+		if _, blocked := policy.Resolve(id); blocked {
+			delete(declared, id)
+		}
 	}
 	agy, e := k.agyCatalog(ctx)
 	if e != nil {

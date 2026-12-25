@@ -41,6 +41,8 @@ func OAuthChannelLabel(channel string) string {
 		return "Codex"
 	case "antigravity":
 		return "Antigravity"
+	case "cpr":
+		return "Codex（CPR）"
 	case "agy":
 		return "Antigravity CLI（ACP）"
 	case "claude":
@@ -76,6 +78,14 @@ func (k *Keys) OAuthChannels(ctx context.Context) ([]string, error) {
 // cannot establish account presence. Disabled/cooling credentials still count.
 // Routing snapshots retain configured channels even after the last account is removed.
 func (k *Keys) OAuthAccountChannels(ctx context.Context) (map[string]bool, error) {
+	if k.Relay.Active() {
+		channels, e := k.relayChannels(ctx)
+		out := map[string]bool{}
+		for _, c := range channels {
+			out[c] = true
+		}
+		return out, e
+	}
 	if _, ok := k.CPAMP.(interface {
 		ListAuthFiles(context.Context) ([]cpamp.AuthFile, error)
 	}); !ok {
@@ -112,6 +122,9 @@ func (k *Keys) OAuthAccountChannels(ctx context.Context) (map[string]bool, error
 // Mutating routing settings must not silently omit configured channels when
 // discovery fails. The read-only channel picker retains its fallback behavior.
 func (k *Keys) oauthChannels(ctx context.Context, strict bool) ([]string, error) {
+	if k.Relay.Active() {
+		return k.relayChannels(ctx)
+	}
 	name := "channels"
 	if strict {
 		name += ":strict"

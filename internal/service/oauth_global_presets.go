@@ -208,7 +208,7 @@ func (k *Keys) applyPreparedOAuthPreset(ctx context.Context, current, target OAu
 		if !included[entry.Channel] {
 			continue
 		}
-		if IsCompatibleChannel(entry.Channel) && oauthChannelPresetsEqual(current.Channels[indices[entry.Channel]], entry) {
+		if (k.Relay.Active() || IsCompatibleChannel(entry.Channel)) && oauthChannelPresetsEqual(current.Channels[indices[entry.Channel]], entry) {
 			continue
 		}
 		attempted = append(attempted, current.Channels[indices[entry.Channel]])

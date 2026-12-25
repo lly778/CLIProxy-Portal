@@ -129,6 +129,9 @@ func (k *Keys) compatibleProviders(ctx context.Context) (map[string]compatiblePr
 }
 
 func (k *Keys) CompatibleChannelLabels(ctx context.Context) (map[string]string, error) {
+	if k.Relay.Active() {
+		return nil, nil
+	}
 	providers, err := k.compatibleProviders(ctx)
 	labels := make(map[string]string, len(providers))
 	for channel, p := range providers {
