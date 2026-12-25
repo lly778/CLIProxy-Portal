@@ -49,9 +49,13 @@ func TestQuotaProviderOrderMatchesUpstreamGroups(t *testing.T) {
 		{Provider: "Antigravity CLI（ACP）", TotalAccounts: 1},
 		{Provider: "Antigravity", TotalAccounts: 1},
 		{Provider: "Codex", TotalAccounts: 1},
+		{Provider: "CPR", TotalAccounts: 1},
 	}
 	v := s.quotaPoolsView(pools, "csrf", "/dashboard")
-	want := []string{"Codex", "Antigravity", "Antigravity CLI（ACP）"}
+	want := []string{"CPR", "Codex", "Antigravity", "Antigravity CLI（ACP）"}
+	if v.Provider != want[0] {
+		t.Fatalf("default provider: %q, want %q", v.Provider, want[0])
+	}
 	if len(v.Providers) != len(want) {
 		t.Fatalf("providers: %+v", v.Providers)
 	}

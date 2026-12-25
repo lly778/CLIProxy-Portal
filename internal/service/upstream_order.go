@@ -8,14 +8,16 @@ func UpstreamChannelLess(left, right string) bool {
 	key := func(value string) (int, string) {
 		value = strings.ToLower(strings.TrimSpace(value))
 		switch value {
+		case "cpr":
+			return 0, "cpr"
 		case "codex":
-			return 0, "codex"
+			return 1, "codex"
 		case "antigravity":
-			return 1, "antigravity"
+			return 2, "antigravity"
 		case "agy", "antigravity cli（acp）":
-			return 2, "agy"
+			return 3, "agy"
 		default:
-			return 3, value
+			return 4, value
 		}
 	}
 	lRank, lKey := key(left)
