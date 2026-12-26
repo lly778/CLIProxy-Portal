@@ -276,7 +276,7 @@ func (g *Gateway) serveProtectedHTTP(w http.ResponseWriter, r *http.Request) {
 					capture.responseContentEncoding = ""
 				}
 			}
-			if measurement != nil && resp.Header.Get("Content-Encoding") == "" && strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+			if measurement != nil && plainEventStream(resp.Header) {
 				measurement.modelResponseStarted(false)
 				resp.Body = &modelStreamBody{ReadCloser: resp.Body, measurement: measurement}
 			}

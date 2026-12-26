@@ -86,7 +86,7 @@ func (t *relayMeter) observe(resp *http.Response) {
 	if id := strings.TrimSpace(resp.Header.Get("X-Gateway-Request-Id")); id != "" && len(id) <= 160 && !strings.ContainsAny(id, " \t\r\n") {
 		t.nativeID = id
 	}
-	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
+	if !identityEncoding(resp.Header) {
 		return
 	}
 	// Image and embedding responses can be large. Only retain their native
@@ -94,7 +94,7 @@ func (t *relayMeter) observe(resp *http.Response) {
 	if relayMediaPath(t.path) {
 		return
 	}
-	t.tracker.Stream = strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream")
+	t.tracker.Stream = plainEventStream(resp.Header)
 	resp.Body = &teeReadCloser{Reader: io.TeeReader(resp.Body, t), Closer: resp.Body}
 }
 func (t *relayMeter) finish() {
