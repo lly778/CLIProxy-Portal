@@ -184,8 +184,13 @@
       <div class="upstream-account-quotas">{{range .Quotas}}{{template "upstream-account-quota-row" .}}{{else}}<span class="muted small">暂无额度数据</span>{{end}}{{if .Stale}}<small class="muted">部分额度为上次同步数据</small>{{end}}</div>
       <form class="upstream-actions" method="post" action="/admin/relay">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="id" value="{{.ID}}">
-        <button class="button secondary" name="action" value="refresh">刷新额度</button>
-        {{if .Enabled}}<button class="button danger-outline" name="action" value="disable">停用</button>{{else}}<button class="button secondary" name="action" value="enable">启用</button>{{end}}
+        {{if .Enabled}}
+          <span class="badge success">已启用</span>
+          <button class="button danger-outline" name="action" value="disable">停用</button>
+        {{else}}
+          <span class="badge danger">已停用</span>
+          <button class="button secondary" name="action" value="enable">启用</button>
+        {{end}}
       </form>
     </article>
   {{end}}
