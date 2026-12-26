@@ -157,10 +157,15 @@ func TestPortalOnlyUsageTimingScopeAndBuckets(t *testing.T) {
 	save := func(id, key string, offset, elapsed time.Duration, local bool) {
 		t.Helper()
 		at := start.Add(offset)
+		read, first := elapsed.Milliseconds()/10, elapsed.Milliseconds()/4
 		row := store.GatewayRequestTiming{ID: id, UserID: user.ID, APIKeyHash: cpamp.HashAPIKey(key), CPARequestID: id,
+			RequestReadMS: &read, ResponseStartedMS: &first,
 			StartedAt: at, EndedAt: at.Add(elapsed), TotalMS: elapsed.Milliseconds(), Completed: true, StatusCode: 200}
 		if local {
 			row.AGY = &store.AGYUsage{Model: "agy/test"}
+			if id == "second" {
+				row.AGY = &store.AGYUsage{Model: "cpr-model", RelayID: id, RelayPath: "/v1/responses"}
+			}
 		}
 		if err := k.Store.SaveGatewayRequestTiming(ctx, row); err != nil {
 			t.Fatal(err)
@@ -172,14 +177,16 @@ func TestPortalOnlyUsageTimingScopeAndBuckets(t *testing.T) {
 	save("other-key", "other", 3*time.Hour, 11*time.Second, true)
 	save("cpa-history", raw, 4*time.Hour, time.Minute, false)
 	from := now.Add(-7 * 24 * time.Hour)
+	want := domain.GatewayTimingTotal{BucketMS: start.UnixMilli(), Samples: 3, TotalMS: 9000, StageSamples: 3, UploadMS: 900, WaitMS: 1350, ResponseMS: 6750}
 	personal, err := k.Usage(ctx, user.ID, from, now, 1)
-	if stats := personal.TimingStats; err != nil || stats == nil || len(stats.Buckets) != 1 || stats.Buckets[0].BucketMS != start.UnixMilli() ||
-		stats.Buckets[0].Samples != 3 || stats.Buckets[0].TotalMS != 9000 || !strings.Contains(personal.AGYUsageNote, "3 条成功请求") || strings.Contains(personal.AGYUsageNote, "CPAMP") {
+	if stats := personal.TimingStats; err != nil || stats == nil || len(stats.Buckets) != 1 || stats.Buckets[0] != want ||
+		!strings.Contains(personal.AGYUsageNote, "3 条成功请求") || strings.Contains(personal.AGYUsageNote, "CPAMP") {
 		t.Fatalf("personal timings=%+v note=%q err=%v", stats, personal.AGYUsageNote, err)
 	}
 	global, err := k.GlobalUsage(ctx, from, now, 1)
 	if stats := global.TimingStats; err != nil || stats == nil || stats.Samples != 4 || stats.TotalMS != 20000 || len(stats.Buckets) != 2 ||
-		stats.Buckets[1].BucketMS != start.Add(3*time.Hour).UnixMilli() || stats.Buckets[1].Samples != 1 {
+		stats.Buckets[0] != want || stats.Buckets[1].BucketMS != start.Add(3*time.Hour).UnixMilli() || stats.Buckets[1].Samples != 1 ||
+		stats.Buckets[1].StageSamples != 1 || stats.Buckets[1].UploadMS != 1100 || stats.Buckets[1].WaitMS != 1650 || stats.Buckets[1].ResponseMS != 8250 {
 		t.Fatalf("global timings=%+v err=%v", stats, err)
 	}
 	k.Relay.Publish(false)

@@ -301,9 +301,8 @@ func correctRelayUsage(ctx context.Context, tx *sql.Tx, timing string, r RelayRe
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO agy_usage_minutes(minute_ms,key_hash,model,calls,success,failures,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,unknown_usage,total_duration_ms,last_seen_ms)
-  SELECT ?,key_hash,model,COUNT(*),SUM(1-failed),SUM(failed),SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),SUM(1-usage_known),SUM(duration_ms),MAX(started_ms)
-  FROM agy_requests WHERE started_ms>=? AND started_ms<? AND key_hash=? AND model=? GROUP BY key_hash,model`, minute, minute, minute+60000, r.KeyHash, model)
+		_, err = tx.ExecContext(ctx, insertAGYMinute+`WHERE started_ms>=? AND started_ms<? AND key_hash=? AND model=?
+ GROUP BY 1,key_hash,model`, minute, minute+60000, r.KeyHash, model)
 		if err != nil {
 			return err
 		}

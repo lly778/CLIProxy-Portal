@@ -63,6 +63,62 @@ func TestAGYUsageBoundariesAndKeyIsolation(t *testing.T) {
 	}
 }
 
+func TestLocalTimingMigrationAndMinuteEdges(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t)
+	base := time.Now().UTC().Truncate(time.Minute).Add(-time.Hour)
+	save := func(id, key string, second int, read, first int64) {
+		t.Helper()
+		at := base.Add(time.Duration(second) * time.Second)
+		if err := s.SaveGatewayRequestTiming(ctx, GatewayRequestTiming{
+			ID: id, UserID: "owner", APIKeyHash: key, StartedAt: at, EndedAt: at.Add(time.Second),
+			TotalMS: 1000, Completed: true, StatusCode: 200, RequestReadMS: &read, ResponseStartedMS: &first,
+			AGY: &AGYUsage{Model: "model", Usage: agy.Usage{Known: true, Total: 7}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("one", "key", 1, 100, 200)
+	save("two", "key", 10, 200, 800)
+	save("another", "other", 12, 500, 900)
+	save("invalid", "key", 67, 700, 500)
+	save("missing", "key", 80, 100, 500)
+
+	// Simulate an old database whose bounded log details are already gone.
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM gateway_request_timings;
+ DELETE FROM gateway_timing_samples WHERE id='missing';
+ ALTER TABLE agy_usage_minutes DROP COLUMN stage_samples;
+ ALTER TABLE agy_usage_minutes DROP COLUMN upload_ms;
+ ALTER TABLE agy_usage_minutes DROP COLUMN wait_ms;
+ ALTER TABLE agy_usage_minutes DROP COLUMN response_ms;`); err != nil {
+		t.Fatal(err)
+	}
+	check := func(from, to, calls, valid, upload, wait, response int64) {
+		t.Helper()
+		rows, err := s.AGYAggregates(ctx, base.UnixMilli()+from*1000, base.UnixMilli()+to*1000, []string{"key"}, "model")
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("range [%d,%d): %+v %v", from, to, rows, err)
+		}
+		r := rows[0]
+		if r.Calls != calls || r.Duration != calls*1000 || r.Total != calls*7 || r.StageSamples != valid ||
+			r.UploadMS != upload || r.WaitMS != wait || r.ResponseMS != response {
+			t.Fatalf("range [%d,%d): unexpected minute totals %+v", from, to, r)
+		}
+	}
+	for range 2 {
+		if err := s.migrate(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		check(0, 60, 2, 2, 300, 700, 1000)
+		check(10, 60, 1, 1, 200, 600, 200)
+		check(60, 120, 2, 0, 0, 0, 0)
+		check(60, 81, 2, 0, 0, 0, 0)
+	}
+	save("late", "key", 25, 0, 1000)
+	check(0, 60, 3, 3, 300, 1700, 1000)
+	check(0, 26, 3, 3, 300, 1700, 1000)
+}
+
 func TestAGYReplayedResponseCountsTokensOncePerKey(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "portal.db"), false)
 	if err != nil {

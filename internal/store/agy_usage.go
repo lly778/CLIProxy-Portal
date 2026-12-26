@@ -30,6 +30,51 @@ func (s *Store) migrateAGY(ctx context.Context) error {
  CREATE INDEX IF NOT EXISTS idx_agy_usage_key ON agy_usage_minutes(key_hash,minute_ms);`)
 	return e
 }
+
+// The portal-only chart must use the same requests as the local usage totals.
+// Match by timing ID, never by time range alone (which includes CPA traffic).
+// Missing/invalid stage boundaries must not drop the request or its duration.
+const agyTimedRequests = ` FROM agy_requests a LEFT JOIN gateway_timing_samples s
+ ON s.id=a.timing_id AND s.total_ms=a.duration_ms `
+const agyMinuteColumns = `minute_ms,key_hash,model,calls,success,failures,input_tokens,output_tokens,
+ cached_tokens,reasoning_tokens,total_tokens,unknown_usage,total_duration_ms,last_seen_ms,
+ stage_samples,upload_ms,wait_ms,response_ms`
+const agyMinuteTotals = `SELECT started_ms/60000*60000,key_hash,model,COUNT(*),SUM(1-failed),SUM(failed),
+ SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),
+ SUM(1-usage_known),SUM(duration_ms),MAX(started_ms)` + timingStageSums
+const insertAGYMinute = `INSERT INTO agy_usage_minutes(` + agyMinuteColumns + `) ` + agyMinuteTotals + agyTimedRequests
+
+// Run after the gateway's own legacy boundary repairs. Install and populate
+// the four columns atomically, without rewriting usage or counting calls again.
+func (s *Store) migrateAGYTimingStages(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var present bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('agy_usage_minutes') WHERE name='stage_samples')`).Scan(&present); err != nil {
+		return err
+	}
+	if present {
+		return tx.Commit()
+	}
+	for _, column := range []string{"stage_samples", "upload_ms", "wait_ms", "response_ms"} {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE agy_usage_minutes ADD COLUMN `+column+` INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `WITH stages(minute_ms,key_hash,model,samples,upload,wait,response) AS (
+ SELECT started_ms/60000*60000,key_hash,model`+timingStageSums+agyTimedRequests+`GROUP BY 1,key_hash,model
+ )
+ UPDATE agy_usage_minutes AS m SET (stage_samples,upload_ms,wait_ms,response_ms)=(samples,upload,wait,response)
+ FROM stages t WHERE m.minute_ms=t.minute_ms AND m.key_hash=t.key_hash AND m.model=t.model`)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func saveAGYUsage(ctx context.Context, tx *sql.Tx, row GatewayRequestTiming) error {
 	if row.AGY == nil {
 		return nil
@@ -66,16 +111,15 @@ func saveAGYUsage(ctx context.Context, tx *sql.Tx, row GatewayRequestTiming) err
 			return e
 		}
 	}
-	success, failure, unknown := 0, 0, 0
-	if failed {
-		failure = 1
-	} else {
-		success = 1
-	}
-	if !u.Known {
-		unknown = 1
-	}
-	_, e = tx.ExecContext(ctx, `INSERT INTO agy_usage_minutes(minute_ms,key_hash,model,calls,success,failures,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,unknown_usage,total_duration_ms,last_seen_ms) VALUES(?,?,?,1,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(minute_ms,key_hash,model) DO UPDATE SET calls=calls+1,success=success+excluded.success,failures=failures+excluded.failures,input_tokens=input_tokens+excluded.input_tokens,output_tokens=output_tokens+excluded.output_tokens,cached_tokens=cached_tokens+excluded.cached_tokens,reasoning_tokens=reasoning_tokens+excluded.reasoning_tokens,total_tokens=total_tokens+excluded.total_tokens,unknown_usage=unknown_usage+excluded.unknown_usage,total_duration_ms=total_duration_ms+excluded.total_duration_ms,last_seen_ms=MAX(last_seen_ms,excluded.last_seen_ms)`, row.StartedAt.UnixMilli()/60000*60000, row.APIKeyHash, v.Model, success, failure, u.Input, u.Output, u.Cache, u.Reasoning, u.Total, unknown, row.TotalMS, row.StartedAt.UnixMilli())
+	_, e = tx.ExecContext(ctx, insertAGYMinute+`WHERE a.timing_id=? GROUP BY 1,key_hash,model
+ ON CONFLICT(minute_ms,key_hash,model) DO UPDATE SET
+ calls=calls+excluded.calls,success=success+excluded.success,failures=failures+excluded.failures,
+ input_tokens=input_tokens+excluded.input_tokens,output_tokens=output_tokens+excluded.output_tokens,
+ cached_tokens=cached_tokens+excluded.cached_tokens,reasoning_tokens=reasoning_tokens+excluded.reasoning_tokens,
+ total_tokens=total_tokens+excluded.total_tokens,unknown_usage=unknown_usage+excluded.unknown_usage,
+ total_duration_ms=total_duration_ms+excluded.total_duration_ms,last_seen_ms=MAX(last_seen_ms,excluded.last_seen_ms),
+ stage_samples=stage_samples+excluded.stage_samples,upload_ms=upload_ms+excluded.upload_ms,
+ wait_ms=wait_ms+excluded.wait_ms,response_ms=response_ms+excluded.response_ms`, row.ID)
 	if e != nil {
 		return e
 	}
@@ -93,6 +137,7 @@ type AGYAggregate struct {
 	Key, Model                                                                               string
 	Calls, Success, Failure, Input, Output, Cache, Reasoning, Total, Unknown, Duration, Last int64
 	SuccessWithoutUsage                                                                      int64
+	StageSamples, UploadMS, WaitMS, ResponseMS                                               int64
 }
 
 // Read only requested keys and aggregate rows. Boundary minutes use exact raw
@@ -112,9 +157,8 @@ func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []stri
 	}
 	// Use two disjoint index ranges. A single OR over the window forces
 	// SQLite to visit interior request rows already covered by the rollups.
-	edge := `SELECT started_ms/60000*60000,key_hash,model,COUNT(*),SUM(1-failed),SUM(failed),SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),SUM(1-usage_known),SUM(duration_ms),MAX(started_ms),
- COUNT(*) FILTER (WHERE failed=0 AND usage_known=0)
- FROM agy_requests WHERE started_ms>=? AND started_ms<?` + filter + ` GROUP BY 1,key_hash,model`
+	edge := agyMinuteTotals + `,COUNT(*) FILTER (WHERE failed=0 AND usage_known=0)` +
+		agyTimedRequests + `WHERE started_ms>=? AND started_ms<?` + filter + ` GROUP BY 1,key_hash,model`
 	lo := (from + 59999) / 60000 * 60000
 	hi := to / 60000 * 60000
 	q := edge + " UNION ALL " + edge
@@ -123,7 +167,7 @@ func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []stri
 	args = append(args, filterArgs...)
 	// The stored unknown count includes failures. Only mixed minutes with
 	// missing usage need a lookup to determine which requests lack counters.
-	q += ` UNION ALL SELECT minute_ms,key_hash,model,calls,success,failures,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,unknown_usage,total_duration_ms,last_seen_ms,
+	q += ` UNION ALL SELECT ` + agyMinuteColumns + `,
  CASE WHEN unknown_usage=0 OR success=0 THEN 0
       WHEN failures=0 THEN unknown_usage
       ELSE (SELECT COUNT(*) FROM agy_requests r WHERE r.key_hash=m.key_hash AND r.model=m.model
@@ -134,7 +178,7 @@ func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []stri
 	args = append(args, filterArgs...)
 
 	// Internal summaries add token costs, never a separate gateway request.
-	q += ` UNION ALL SELECT at_ms/60000*60000,key_hash,model,0,0,0,SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),SUM(1-usage_known),0,MAX(at_ms),0 FROM agy_summary_usage WHERE at_ms>=? AND at_ms<?` + filter + ` GROUP BY 1,key_hash,model`
+	q += ` UNION ALL SELECT at_ms/60000*60000,key_hash,model,0,0,0,SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),SUM(1-usage_known),0,MAX(at_ms),0,0,0,0,0 FROM agy_summary_usage WHERE at_ms>=? AND at_ms<?` + filter + ` GROUP BY 1,key_hash,model`
 	args = append(args, from, to)
 	args = append(args, filterArgs...)
 	// Native-only requests count once. An unpaired receipt for which the
@@ -142,7 +186,7 @@ func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []stri
 	q += ` UNION ALL SELECT started_ms/60000*60000,key_hash,model,
  SUM(origin='native'),SUM(origin='native' AND outcome='succeeded'),SUM(origin='native' AND outcome<>'succeeded'),
  SUM(input_tokens),SUM(output_tokens),SUM(cached_tokens),SUM(reasoning_tokens),SUM(total_tokens),
- SUM(origin='native' AND NOT usage_known),SUM(CASE WHEN origin='native' THEN duration_ms ELSE 0 END),MAX(started_ms),
+ SUM(origin='native' AND NOT usage_known),SUM(CASE WHEN origin='native' THEN duration_ms ELSE 0 END),MAX(started_ms),0,0,0,0,
  COUNT(*) FILTER (WHERE origin='native' AND outcome='succeeded' AND usage_known=0)
  FROM relay_receipts WHERE origin IN ('native','supplement') AND started_ms>=? AND started_ms<?` + filter + ` GROUP BY 1,key_hash,model`
 	args = append(args, from, to)
@@ -155,7 +199,8 @@ func (s *Store) AGYAggregates(ctx context.Context, from, to int64, hashes []stri
 	var out []AGYAggregate
 	for rows.Next() {
 		var v AGYAggregate
-		if e = rows.Scan(&v.At, &v.Key, &v.Model, &v.Calls, &v.Success, &v.Failure, &v.Input, &v.Output, &v.Cache, &v.Reasoning, &v.Total, &v.Unknown, &v.Duration, &v.Last, &v.SuccessWithoutUsage); e != nil {
+		if e = rows.Scan(&v.At, &v.Key, &v.Model, &v.Calls, &v.Success, &v.Failure, &v.Input, &v.Output, &v.Cache, &v.Reasoning, &v.Total, &v.Unknown, &v.Duration, &v.Last,
+			&v.StageSamples, &v.UploadMS, &v.WaitMS, &v.ResponseMS, &v.SuccessWithoutUsage); e != nil {
 			return nil, e
 		}
 		out = append(out, v)

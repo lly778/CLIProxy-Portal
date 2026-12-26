@@ -47,7 +47,11 @@ func TestRelayUsageReconciliation(t *testing.T) {
 	gateway := func(id, request, response string, at int, ok bool, tokens int64) {
 		t.Helper()
 		a := start.Add(time.Duration(at) * time.Second)
-		err := s.SaveGatewayRequestTiming(ctx, GatewayRequestTiming{ID: id, UserID: "user", APIKeyHash: "hash", CPARequestID: "cpr:" + id, StartedAt: a, EndedAt: a.Add(4 * time.Second), TotalMS: 4000, Completed: ok, StatusCode: 200, AGY: &AGYUsage{RelayID: request, RelayPath: "/v1/responses", Model: "alias", Requested: "alias", ResponseID: response, Usage: agy.Usage{Known: tokens > 0, Total: tokens}}})
+		read, first := int64(100), int64(700)
+		err := s.SaveGatewayRequestTiming(ctx, GatewayRequestTiming{ID: id, UserID: "user", APIKeyHash: "hash", CPARequestID: "cpr:" + id,
+			StartedAt: a, EndedAt: a.Add(4 * time.Second), TotalMS: 4000, Completed: ok, StatusCode: 200,
+			RequestReadMS: &read, ResponseStartedMS: &first,
+			AGY: &AGYUsage{RelayID: request, RelayPath: "/v1/responses", Model: "alias", Requested: "alias", ResponseID: response, Usage: agy.Usage{Known: tokens > 0, Total: tokens}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,10 +82,21 @@ func TestRelayUsageReconciliation(t *testing.T) {
 			t.Fatal(err)
 		}
 		var calls, tokens, success int64
+		var timed GatewayTimingTotal
 		for _, a := range agg {
 			calls += a.Calls
 			tokens += a.Total
 			success += a.Success
+			timed.TotalMS += a.Duration
+			timed.StageSamples += a.StageSamples
+			timed.UploadMS += a.UploadMS
+			timed.WaitMS += a.WaitMS
+			timed.ResponseMS += a.ResponseMS
+		}
+		// Four gateway durations survive model corrections and one native
+		// receipt adds total time only. Supplements must add neither.
+		if timed != (GatewayTimingTotal{TotalMS: 16900, StageSamples: 4, UploadMS: 400, WaitMS: 2400, ResponseMS: 13200}) {
+			t.Fatalf("offset %d: inconsistent gateway/native stages: %+v", offset, timed)
 		}
 		if calls != 5 || tokens != 130 || success != 3 {
 			t.Fatalf("duplicate or missing calls: %+v", agg)

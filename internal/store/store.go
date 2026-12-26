@@ -318,6 +318,9 @@ func (s *Store) migrate(ctx context.Context, registrationOpen bool) error {
 		AND COALESCE(response_started_ms,total_ms)>=0 AND total_ms>=COALESCE(response_started_ms,total_ms))`); err != nil {
 		return fmt.Errorf("backfill interrupted upload stages: %w", err)
 	}
+	if err := s.migrateAGYTimingStages(ctx); err != nil {
+		return fmt.Errorf("migrate local usage timing stages: %w", err)
+	}
 	var rememberColumn int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name='remember'`).Scan(&rememberColumn); err != nil {
 		return err

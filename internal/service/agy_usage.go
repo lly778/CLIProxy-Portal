@@ -89,7 +89,10 @@ func (k *Keys) readPortalUsage(ctx context.Context, req cpamp.AnalyticsRequest, 
 			if req.Include.Timeline {
 				at := domain.UsageBucketStart(time.UnixMilli(r.At), hours, loc).UnixMilli()
 				if timings != nil && r.Calls > 0 {
-					timings[at] = addTimingTotal(timings[at], domain.GatewayTimingTotal{Samples: r.Calls, TotalMS: r.Duration})
+					timings[at] = addTimingTotal(timings[at], domain.GatewayTimingTotal{
+						Samples: r.Calls, TotalMS: r.Duration, StageSamples: r.StageSamples,
+						UploadMS: r.UploadMS, WaitMS: r.WaitMS, ResponseMS: r.ResponseMS,
+					})
 				}
 				v := points[at]
 				v.BucketMS = at
