@@ -73,6 +73,12 @@ func downloadNetworkFailure(ctx context.Context, step string, err error) *downlo
 	if errors.Is(context.Cause(ctx), errDownloadIdle) {
 		return &downloadFailure{step, "连续 30 秒未收到数据", true}
 	}
+	reason, retry := githubNetworkReason(err)
+	return &downloadFailure{step, reason, retry}
+}
+
+// Only the download path should add the download verification error prefix.
+func githubNetworkReason(err error) (string, bool) {
 	var dns *net.DNSError
 	var authority x509.UnknownAuthorityError
 	var hostname x509.HostnameError
@@ -80,14 +86,14 @@ func downloadNetworkFailure(ctx context.Context, step string, err error) *downlo
 	var network net.Error
 	switch {
 	case errors.As(err, &authority), errors.As(err, &hostname), errors.As(err, &certificate):
-		return &downloadFailure{step, "TLS 证书校验失败", false}
+		return "TLS 证书校验失败", false
 	case errors.As(err, &dns):
-		return &downloadFailure{step, "DNS 解析失败", true}
+		return "DNS 解析失败", true
 	case errors.As(err, &network) && network.Timeout():
-		return &downloadFailure{step, "连接或等待响应超时", true}
+		return "连接或等待响应超时", true
 	default:
 		// Never include err.Error(): URL errors can contain signed URLs or tokens.
-		return &downloadFailure{step, "网络连接中断或响应读取失败", true}
+		return "网络连接中断或响应读取失败", true
 	}
 }
 

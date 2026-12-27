@@ -17,17 +17,18 @@ import (
 )
 
 type fakeGitHub struct {
-	private    bool
-	corrupt    bool
-	denyUpload bool
-	created    int
-	deleted    []string
-	rows       []release
-	archive    []byte
-	active     release
-	title      string
-	server     *httptest.Server
-	onUpload   func()
+	private     bool
+	corrupt     bool
+	denyUpload  bool
+	created     int
+	deleted     []string
+	rows        []release
+	archive     []byte
+	active      release
+	title       string
+	server      *httptest.Server
+	onUpload    func()
+	onDraftRead func(*release)
 }
 
 func fakeClient(t *testing.T) (*fakeGitHub, *GitHub) {
@@ -87,6 +88,13 @@ func fakeClient(t *testing.T) (*fakeGitHub, *GitHub) {
 			f.active.Draft = false
 			f.rows = append(f.rows, f.active)
 			_ = json.NewEncoder(w).Encode(f.active)
+		case p == "/repos/owner/private/releases/999" && r.Method == http.MethodGet:
+			draft := f.active
+			draft.Assets = append([]asset(nil), draft.Assets...)
+			if f.onDraftRead != nil {
+				f.onDraftRead(&draft)
+			}
+			_ = json.NewEncoder(w).Encode(draft)
 		case p == "/repos/owner/private/releases" && r.Method == http.MethodGet:
 			_ = json.NewEncoder(w).Encode(f.rows)
 		case r.Method == http.MethodDelete:
@@ -103,6 +111,102 @@ func fakeClient(t *testing.T) (*fakeGitHub, *GitHub) {
 	g.client = f.server.Client()
 	g.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return f, g
+}
+
+func TestGitHubLostUploadAcknowledgement(t *testing.T) {
+	for _, tc := range []struct {
+		mode              string
+		wantError         string
+		checks, downloads int
+	}{
+		{"timeout", "", 1, 1},
+		{"delayed", "", 2, 1},
+		{"http502", "", 1, 1},
+		{"truncated", "", 1, 1},
+		{"denied", "附件上传失败（HTTP 403）", 0, 0},
+		{"check-failed", "附件上传确认：连接或等待响应超时，核对草稿失败", 0, 0},
+		{"draft-failed", "创建备份草稿失败", 0, 0},
+		{"wrong-draft", "远端草稿与本次备份不一致", 1, 0},
+		{"extra-asset", "附件列表", 1, 0},
+		{"wrong-size", "附件大小", 1, 0},
+		{"wrong-digest", "附件校验不一致", 1, 0},
+		{"corrupt", "远端备份下载校验失败", 1, 1},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			f, g := fakeClient(t)
+			f.denyUpload = tc.mode == "denied"
+			f.corrupt = tc.mode == "corrupt"
+			checks, downloads, posts := 0, 0, 0
+			f.onDraftRead = func(d *release) {
+				checks++
+				switch tc.mode {
+				case "wrong-draft":
+					d.Tag = "different"
+				case "extra-asset":
+					d.Assets = append(d.Assets, asset{ID: 222, Name: "other"})
+				case "delayed":
+					if checks == 1 {
+						d.Assets[0].State = "starter"
+					}
+				case "wrong-size":
+					d.Assets[0].Size++
+				case "wrong-digest":
+					d.Assets[0].Digest = "sha256:incorrect"
+				}
+			}
+			transport := g.client.Transport
+			g.client.Transport = downloadRoundTrip(func(r *http.Request) (*http.Response, error) {
+				if tc.mode == "check-failed" && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/releases/999") {
+					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+				}
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/assets/111") {
+					downloads++
+				}
+				if r.Method == http.MethodPost && tc.mode == "draft-failed" {
+					r.Body.Close()
+					return nil, context.DeadlineExceeded
+				}
+				resp, err := transport.RoundTrip(r)
+				if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/assets") {
+					return resp, err
+				}
+				posts++
+				if err != nil || f.denyUpload {
+					return resp, err
+				}
+				// Server has accepted all bytes. Lose the acknowledgement in transit.
+				resp.Body.Close()
+				resp.Body = io.NopCloser(strings.NewReader("{"))
+				switch tc.mode {
+				case "http502":
+					resp.StatusCode = 502
+					return resp, nil
+				case "truncated":
+					return resp, nil
+				default:
+					return nil, context.DeadlineExceeded
+				}
+			})
+			file := filepath.Join(t.TempDir(), archiveName)
+			if err := os.WriteFile(file, []byte("already encrypted"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, _, err := g.Upload(t.Context(), Config{Repository: "owner/private", Instance: "0123456789abcdef"}, file, "tag")
+			if tc.wantError == "" {
+				if err != nil || f.active.Draft || len(f.rows) != 1 {
+					t.Fatalf("expected one verified publication: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) || len(f.rows) != 0 || len(f.deleted) != 0 {
+				t.Fatalf("expected %q and no publish/cleanup; got %v", tc.wantError, err)
+			}
+			if err != nil && tc.mode != "corrupt" && strings.Contains(err.Error(), "下载校验失败") {
+				t.Fatalf("misleading upload error: %v", err)
+			}
+			if f.created > 1 || posts > 1 || checks != tc.checks || downloads != tc.downloads {
+				t.Fatalf("drafts=%d uploads=%d checks=%d downloads=%d", f.created, posts, checks, downloads)
+			}
+		})
+	}
 }
 
 func TestGitHubPrivateUploadDownloadVerificationAndScopedRetention(t *testing.T) {

@@ -4,9 +4,10 @@ import "time"
 
 // Hooks only observe work; they never replace any validation step.
 type stageHooks struct {
-	begin    func(string)
-	finish   func(string, time.Duration)
-	progress func(downloadProgress)
+	begin            func(string)
+	finish           func(string, time.Duration)
+	progress         func(downloadProgress)
+	confirmingUpload func()
 }
 
 func (h *stageHooks) download(p downloadProgress) {

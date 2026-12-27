@@ -142,6 +142,10 @@ func tick(ctx context.Context, dir, sourcesFile string, now time.Time, newClient
 		}
 	}
 	stages := &stageHooks{
+		confirmingUpload: func() {
+			s.Message = "未收到上传确认，正在核对 GitHub 草稿中的备份附件"
+			saveProgress()
+		},
 		progress: func(p downloadProgress) {
 			switch p.Step {
 			case "address":

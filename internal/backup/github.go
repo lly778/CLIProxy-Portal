@@ -43,6 +43,8 @@ type asset struct {
 	Digest string `json:"digest"`
 }
 
+var errUploadUnconfirmed = errors.New("未收到 GitHub 附件上传确认")
+
 func NewGitHub(token string) *GitHub {
 	client := downloadClient(&http.Client{Timeout: 10 * time.Minute}, false)
 	return &GitHub{client: client, api: "https://api.github.com", uploads: "https://uploads.github.com", token: token}
@@ -64,7 +66,8 @@ func (g *GitHub) request(ctx context.Context, method, target, contentType string
 	client := *g.client
 	// Uploads retain the large-file budget; small API responses must not hold
 	// publication/retention for ten minutes on a silent connection.
-	if !strings.HasPrefix(target, g.uploads+"/") && (client.Timeout == 0 || client.Timeout > 30*time.Second) {
+	upload := method == http.MethodPost && contentType == "application/octet-stream"
+	if !upload && (client.Timeout == 0 || client.Timeout > 30*time.Second) {
 		client.Timeout = 30 * time.Second
 	}
 	attempts := 1
@@ -85,11 +88,20 @@ func (g *GitHub) request(ctx context.Context, method, target, contentType string
 		if err == nil {
 			return resp, nil
 		}
-		failure := downloadNetworkFailure(ctx, "GitHub 管理接口", err)
-		if ctx.Err() != nil || !failure.retry || attempt == attempts {
-			return nil, fmt.Errorf("%s（请求 %s，已尝试 %d 次）", failure.Error(), method, attempt)
+		reason, retry := githubNetworkReason(err)
+		if upload {
+			if ctx.Err() != nil {
+				return nil, errors.New("GitHub 附件上传已取消或超过总时限")
+			}
+			if retry {
+				return nil, fmt.Errorf("%w：%s", errUploadUnconfirmed, reason)
+			}
+			return nil, fmt.Errorf("GitHub 附件上传失败：%s", reason)
 		}
-		log.Printf("backup github api retry method=%s attempt=%d reason=%s", method, attempt, failure.reason)
+		if ctx.Err() != nil || !retry || attempt == attempts {
+			return nil, fmt.Errorf("GitHub 管理接口请求失败：%s（请求 %s，已尝试 %d 次）", reason, method, attempt)
+		}
+		log.Printf("backup github api retry method=%s attempt=%d reason=%s", method, attempt, reason)
 		timer := time.NewTimer(time.Duration(attempt) * time.Second)
 		select {
 		case <-ctx.Done():
@@ -166,10 +178,10 @@ func (g *GitHub) upload(ctx context.Context, c Config, file, tag string, stages 
 	body := releaseMarker + "\nInstance: " + c.Instance + "\nSHA256: " + entry.SHA256 + "\nEncrypted bytes: " + strconv.FormatInt(entry.Size, 10)
 	err = g.json(ctx, http.MethodPost, "/repos/"+c.Repository+"/releases", map[string]any{"tag_name": tag, "name": "门户备份 " + time.Now().UTC().Format(time.RFC3339), "body": body, "draft": true, "make_latest": "false"}, &r, http.StatusCreated)
 	if err != nil {
-		return "", 0, "", err
+		return "", 0, "", fmt.Errorf("创建备份草稿失败：%w", err)
 	}
-	if r.ID <= 0 || r.Tag != tag {
-		return "", 0, "", errors.New("GitHub 备份发布返回数据无效")
+	if r.ID <= 0 || r.Tag != tag || !r.Draft || r.Body != body {
+		return "", 0, "", errors.New("GitHub 备份草稿返回数据无效")
 	}
 	// Repository privacy is rechecked immediately before sending encrypted data.
 	if err = g.CheckPrivate(ctx, c.Repository); err != nil {
@@ -179,11 +191,22 @@ func (g *GitHub) upload(ctx context.Context, c Config, file, tag string, stages 
 	if err != nil {
 		return "", 0, "", err
 	}
-	var uploaded asset
-	uploaded, err = g.uploadAsset(ctx, c.Repository, r.ID, archiveName, f, entry.Size)
+	uploaded, uploadErr := g.uploadAsset(ctx, c.Repository, r.ID, archiveName, f, entry.Size)
 	_ = f.Close()
-	if err != nil {
-		return "", 0, "", err
+	if uploadErr != nil {
+		if !errors.Is(uploadErr, errUploadUnconfirmed) || ctx.Err() != nil {
+			return "", 0, "", uploadErr
+		}
+		// A lost POST response is not proof of a failed write. Look up only
+		// this draft and never repeat the upload or create another release.
+		log.Printf("backup checking draft after upload: %v", uploadErr)
+		if stages != nil && stages.confirmingUpload != nil {
+			stages.confirmingUpload()
+		}
+		uploaded, err = g.confirmUpload(ctx, c.Repository, r)
+		if err != nil {
+			return "", 0, "", fmt.Errorf("%w，核对草稿失败：%v", uploadErr, err)
+		}
 	}
 	if uploaded.ID <= 0 || uploaded.Name != archiveName || uploaded.Size != entry.Size || uploaded.State != "uploaded" {
 		return "", 0, "", errors.New("GitHub 附件大小或上传状态不一致")
@@ -201,17 +224,25 @@ func (g *GitHub) upload(ctx context.Context, c Config, file, tag string, stages 
 	finishDownload()
 	finishPublish := stages.start("publish")
 	defer finishPublish()
-	if err = g.CheckPrivate(ctx, c.Repository); err != nil {
+	link, err := g.publish(ctx, c.Repository, r)
+	if err != nil {
 		return "", 0, "", err
 	}
-	if err = g.json(ctx, http.MethodPatch, "/repos/"+c.Repository+"/releases/"+strconv.FormatInt(r.ID, 10), map[string]any{"draft": false, "make_latest": "false"}, &r, http.StatusOK); err != nil {
-		return "", 0, "", err
+	return link, entry.Size, entry.SHA256, nil
+}
+
+func (g *GitHub) publish(ctx context.Context, repo string, draft release) (string, error) {
+	if err := g.CheckPrivate(ctx, repo); err != nil {
+		return "", err
 	}
-	expectedPrefix := "https://github.com/" + c.Repository + "/releases/"
-	if !strings.HasPrefix(r.URL, expectedPrefix) {
-		return "", 0, "", errors.New("GitHub 发布链接无效")
+	var published release
+	if err := g.json(ctx, http.MethodPatch, "/repos/"+repo+"/releases/"+strconv.FormatInt(draft.ID, 10), map[string]any{"draft": false, "make_latest": "false"}, &published, http.StatusOK); err != nil {
+		return "", fmt.Errorf("发布已验证备份失败：%w", err)
 	}
-	return r.URL, entry.Size, entry.SHA256, nil
+	if published.ID != draft.ID || published.Tag != draft.Tag || published.Draft || !strings.HasPrefix(published.URL, "https://github.com/"+repo+"/releases/") {
+		return "", errors.New("GitHub 备份发布返回数据无效")
+	}
+	return published.URL, nil
 }
 
 func (g *GitHub) uploadAsset(ctx context.Context, repository string, releaseID int64, name string, body io.Reader, size int64) (asset, error) {
@@ -221,14 +252,49 @@ func (g *GitHub) uploadAsset(ctx context.Context, repository string, releaseID i
 		return asset{}, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 {
+		return asset{}, fmt.Errorf("%w（HTTP %d）", errUploadUnconfirmed, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusCreated {
 		return asset{}, fmt.Errorf("GitHub 附件上传失败（HTTP %d）", resp.StatusCode)
 	}
 	var a asset
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&a); err != nil {
-		return a, errors.New("GitHub 附件返回数据无效")
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&a); err != nil || a.ID <= 0 {
+		return asset{}, fmt.Errorf("%w：上传响应不完整", errUploadUnconfirmed)
 	}
 	return a, nil
+}
+
+// GitHub can briefly show no asset or a "starter" while committing an
+// upload. The caller still checks size, digest and every downloaded byte.
+func (g *GitHub) confirmUpload(ctx context.Context, repo string, draft release) (asset, error) {
+	endpoint := "/repos/" + repo + "/releases/" + strconv.FormatInt(draft.ID, 10)
+	for _, delay := range []time.Duration{0, 2 * time.Second, 5 * time.Second, 8 * time.Second} {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return asset{}, errors.New("核对上传结果已取消或超过总时限")
+			case <-time.After(delay):
+			}
+		}
+		var current release
+		if err := g.json(ctx, http.MethodGet, endpoint, nil, &current, http.StatusOK); err != nil {
+			return asset{}, err
+		}
+		if !current.Draft || current.ID != draft.ID || current.Tag != draft.Tag || current.Body != draft.Body {
+			return asset{}, errors.New("远端草稿与本次备份不一致")
+		}
+		if len(current.Assets) == 0 {
+			continue
+		}
+		if len(current.Assets) != 1 || current.Assets[0].Name != archiveName {
+			return asset{}, errors.New("远端草稿的附件列表与本次备份不一致")
+		}
+		if current.Assets[0].State == "uploaded" {
+			return current.Assets[0], nil
+		}
+	}
+	return asset{}, errors.New("未找到上传完成的备份附件，已保留旧备份")
 }
 
 // Retain only touches complete releases belonging to this installation. It is

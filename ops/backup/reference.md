@@ -151,6 +151,8 @@ sudo install -m 600 /root/portal-restore-review/files/upstream/.env /root/cpa-ma
 
 `status.json` 通过 `phase`、`stage_duration_ms` 和 `total_duration_ms` 记录进度。重点区分 `snapshot`、`compress_encrypt`、`local_verify`、`upload` 和 `download_verify`。页面上的上次成功链接与本次尝试结果分别更新。
 
+上传附件超时、响应不完整或收到 HTTP 408、5xx 时，后台按本次 Release ID 查询草稿。立即核对一次，若附件尚未就绪，再依次等待 2、5、8 秒核对。后台不会重复提交上传请求。草稿标识、标签、说明及唯一附件须与本次备份相符，核对大小和 GitHub 提供的摘要后，仍会完整下载并对照本地 SHA256。无法确认时保留旧备份，页面显示上传阶段的错误。
+
 下载校验总时限为 10 分钟。临时网络错误最多尝试 3 次，每次重新请求附件地址。后续尝试使用 HTTP/1.1。权限、证书和摘要错误不能跳过。排查日志时不要公开令牌、签名下载地址和解密内容。
 
 ## 恢复事务
