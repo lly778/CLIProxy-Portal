@@ -15,6 +15,7 @@ func TestClientModelPublicationRevisionAndCorruptData(t *testing.T) {
 		t.Fatalf("initial=%+v err=%v", initial, err)
 	}
 	c := domain.ClientModels{Version: 1, Enabled: true, DefaultModel: "a", Models: []domain.ClientModel{{ID: "a", ReasoningLevels: []string{"high"}, DefaultReasoning: "high"}}}
+	c.Models[0].NativeDefaultReasoning = "low"
 	if err = s.SaveClientModels(ctx, c, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +23,7 @@ func TestClientModelPublicationRevisionAndCorruptData(t *testing.T) {
 		t.Fatalf("stale save: %v", err)
 	}
 	saved, err := s.ClientModels(ctx)
-	if err != nil || saved.Revision != 1 || !saved.Enabled || saved.Models[0].DefaultReasoning != "high" {
+	if err != nil || saved.Revision != 1 || !saved.Enabled || saved.Models[0].DefaultReasoning != "high" || saved.Models[0].NativeDefaultReasoning != "" {
 		t.Fatalf("saved=%+v err=%v", saved, err)
 	}
 	c.Enabled = false

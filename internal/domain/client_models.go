@@ -25,6 +25,9 @@ type ClientModel struct {
 	DefaultReasoning string   `json:"default_reasoning"`
 	// Derived at read time; not an administrator-selected capability override.
 	SupportedReasoningLevels []string `json:"supported_reasoning_levels,omitempty"`
+	// Fallback metadata for a client without its own model catalog. This is
+	// never a request override and must not be lowered to the gateway cap.
+	NativeDefaultReasoning string `json:"native_default_reasoning,omitempty"`
 }
 
 var clientModelID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)

@@ -286,7 +286,7 @@ func TestCPRInventoryDriftAndDashboard(t *testing.T) {
 			fmt.Fprint(w, `{"code":200,"data":{"items":[{"id":"1","enabled":true,"status":"normal"},{"id":"2","enabled":false,"status":"disabled"}],"page":{"total":2}}}`)
 		case "/v1/models":
 			if r.URL.Query().Has("client_version") {
-				fmt.Fprint(w, `{"models":[{"slug":"demo","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}`)
+				fmt.Fprint(w, `{"models":[{"slug":"demo","default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}`)
 			} else {
 				fmt.Fprint(w, `{"data":[{"id":"demo"},{"id":"off"}]}`)
 			}
@@ -313,6 +313,19 @@ func TestCPRInventoryDriftAndDashboard(t *testing.T) {
 	catalog, err := k.relayCatalog(ctx)
 	if err != nil || len(catalog) != 2 || len(catalog[0].SupportedReasoningLevels) != 1 || len(catalog[1].SupportedReasoningLevels) != 1 {
 		t.Fatalf("catalog %+v %v", catalog, err)
+	}
+	cfg := domain.ClientModels{DefaultModel: "demo", Enabled: true, Models: []domain.ClientModel{{ID: "demo"}, {ID: "alias"}}}
+	if err := k.Store.SaveClientModels(ctx, cfg, 0); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := k.PublishedClientModels(ctx)
+	if err != nil || len(pub.Models) != 2 {
+		t.Fatalf("publication %+v %v", pub, err)
+	}
+	for _, model := range pub.Models {
+		if model.DefaultReasoning != "" || model.NativeDefaultReasoning != "high" || !slices.Equal(model.SupportedReasoningLevels, []string{"low"}) {
+			t.Fatalf("gateway cap changed inherited effort: %+v", model)
+		}
 	}
 	var diff *relayKeyDrift
 	if err = k.checkRelayKeys(ctx, false, false); !errors.As(err, &diff) || diff.extra != 1 || disabled.Load() != 0 {
@@ -371,8 +384,12 @@ func TestRelayPlanWindowsAndCatalogCaps(t *testing.T) {
 	p := store.RelayPolicy{"model": {Cap: "medium", Aliases: []string{"alias"}}, "off": {Disabled: true}}
 	orig := domain.ClientModels{Version: 2, DefaultModel: "off", Enabled: true, Models: []domain.ClientModel{{ID: "off"}, {ID: "alias", DefaultReasoning: "xhigh"}, {ID: "model", DefaultReasoning: "low"}, {ID: "agy/demo", DefaultReasoning: "high"}}}
 	levels := []string{"low", "medium", "high", "xhigh"}
-	got, err := publishedModels(orig, map[string][]string{"alias": levels, "model": levels, "agy/demo": levels}, p)
+	def := ClientCatalogModel{SupportedReasoningLevels: levels, NativeDefaultReasoning: "high"}
+	got, err := publishedModels(orig, map[string]ClientCatalogModel{"alias": def, "model": def, "agy/demo": def}, p)
 	if err != nil || len(got.Models) != 3 || got.DefaultModel != "alias" || got.Models[0].DefaultReasoning != "medium" || !slices.Equal(got.Models[0].SupportedReasoningLevels, levels[:2]) || got.Models[1].DefaultReasoning != "low" || len(got.Models[2].SupportedReasoningLevels) != 4 || orig.Models[1].DefaultReasoning != "xhigh" {
 		t.Fatalf("client projection %+v %v", got, err)
+	}
+	if got.Models[0].NativeDefaultReasoning != "" {
+		t.Fatal("an explicit override must not publish a fallback")
 	}
 }

@@ -247,51 +247,57 @@ func (k *Keys) relayExampleKey(ctx context.Context) (string, error) {
 	return "", errors.New("暂无有效门户 Key")
 }
 
-func (k *Keys) relayDefinitions(ctx context.Context) (map[string][]string, error) {
+func (k *Keys) relayDefinitions(ctx context.Context) (relayModelSource, error) {
 	raw, e := k.relayExampleKey(ctx)
 	if e != nil {
-		return nil, e
+		return relayModelSource{}, e
 	}
-	declared := map[string][]string{}
+	src := relayModelSource{levels: map[string][]string{}, defaults: map[string]string{}}
 	list, e := k.Relay.Models(ctx, raw)
 	if e != nil {
-		return nil, e
+		return relayModelSource{}, e
 	}
 	for _, v := range list.Data {
-		declared[v.ID] = nil
+		src.levels[v.ID] = nil
 	}
 	rich, e := k.Relay.Catalog(ctx, raw)
 	if e != nil {
-		return nil, e
+		return relayModelSource{}, e
 	}
 	for _, m := range rich {
-		declared[m.Slug] = nil
+		src.levels[m.Slug] = nil
 		for _, level := range domain.ClientReasoningLevels() {
 			if containsFold(m.Levels, level) {
-				declared[m.Slug] = append(declared[m.Slug], level)
+				src.levels[m.Slug] = append(src.levels[m.Slug], level)
+			}
+			if strings.EqualFold(m.Default, level) && (len(m.Levels) == 0 || containsFold(m.Levels, level)) {
+				src.defaults[m.Slug] = level
 			}
 		}
 	}
-	return declared, nil
+	return src, nil
 }
 
 type relayModelSource struct {
-	levels  map[string][]string
-	mapping map[string]string
+	levels   map[string][]string
+	defaults map[string]string
+	mapping  map[string]string
 }
 
 // Share only model metadata between the preset editor and the client picker.
 // Do not retain the management settings payload or any key used to read it.
 func (k *Keys) relaySource(ctx context.Context) (relayModelSource, error) {
 	return upstreamView(ctx, k, "cpr:definitions", func(ctx context.Context) (relayModelSource, error) {
-		levels, err := k.relayDefinitions(ctx)
+		src, err := k.relayDefinitions(ctx)
 		if err != nil {
 			return relayModelSource{}, err
 		}
 		cfg, err := k.Relay.Settings(ctx)
-		return relayModelSource{levels: levels, mapping: cfg.Mapping}, err
+		src.mapping = cfg.Mapping
+		return src, err
 	}, func(src relayModelSource) relayModelSource {
 		src.mapping = maps.Clone(src.mapping)
+		src.defaults = maps.Clone(src.defaults)
 		src.levels = maps.Clone(src.levels)
 		for name, levels := range src.levels {
 			src.levels[name] = slices.Clone(levels)
@@ -309,6 +315,7 @@ func (k *Keys) relayCatalog(ctx context.Context) ([]ClientCatalogModel, error) {
 	for alias, target := range src.mapping {
 		if levels, ok := declared[target]; ok && len(levels) > 0 {
 			declared[alias] = levels
+			src.defaults[alias] = src.defaults[target]
 		}
 	}
 	policy, e := k.Store.RelayPolicy(ctx)
@@ -329,11 +336,12 @@ func (k *Keys) relayCatalog(ctx context.Context) ([]ClientCatalogModel, error) {
 	}
 	for _, m := range agy {
 		declared[m.ID] = m.SupportedReasoningLevels
+		delete(src.defaults, m.ID)
 	}
 	out := []ClientCatalogModel{}
 	for id, levels := range declared {
 		if domain.ValidClientModelID(id) {
-			out = append(out, ClientCatalogModel{ID: id, SupportedReasoningLevels: levels})
+			out = append(out, ClientCatalogModel{ID: id, SupportedReasoningLevels: levels, NativeDefaultReasoning: src.defaults[id]})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return ModelIDLess(out[i].ID, out[j].ID) })

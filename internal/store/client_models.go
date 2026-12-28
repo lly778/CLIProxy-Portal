@@ -37,6 +37,7 @@ func (s *Store) SaveClientModels(ctx context.Context, config domain.ClientModels
 	for index := range config.Models {
 		config.Models[index].ReasoningLevels = nil
 		config.Models[index].SupportedReasoningLevels = nil
+		config.Models[index].NativeDefaultReasoning = ""
 	}
 	config.Revision = expected + 1
 	if expected < 0 || config.Validate() != nil {

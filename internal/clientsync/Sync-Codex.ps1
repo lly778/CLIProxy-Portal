@@ -24,7 +24,10 @@ function Get-Field($Object, [string]$Name, $Fallback = $null) {
     return $property.Value
 }
 function Set-Field($Object, [string]$Name, $Value) {
-    $Object | Add-Member -MemberType NoteProperty -Name $Name -Value $Value -Force
+    # Replacing a member with Add-Member -Force reorders JSON on a later sync.
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -ne $property) { $property.Value = $Value }
+    else { $Object | Add-Member -MemberType NoteProperty -Name $Name -Value $Value }
 }
 function Read-Object([string]$Text, [string]$Label) {
     try { $value = ConvertFrom-Json -InputObject $Text -ErrorAction Stop }
@@ -77,8 +80,10 @@ function Get-PublicConfig([string]$Base) {
             $id = [string](Get-Field $model 'id' '')
             if ($id -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$' -or $ids.ContainsKey($id)) { throw '模型名称无效或重复。' }
             $ids[$id] = $true
-            $effort = [string](Get-Field $model 'default_reasoning' '')
-            if ($effort -and $effort -cnotin @('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')) { throw '默认思考强度无效。' }
+            foreach ($field in @('default_reasoning', 'native_default_reasoning')) {
+                $effort = Get-Field $model $field ''
+                if ($effort -isnot [string] -or ($effort -and $effort -cnotin @('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'))) { throw '默认思考强度无效。' }
+            }
             $declared = @(Get-Field $model 'supported_reasoning_levels' @())
             if ($declared.Count -gt 8) { throw '上游思考档位数量无效。' }
             foreach ($level in $declared) {
@@ -167,6 +172,7 @@ function Find-CurrentCredential([string]$Text, [string]$HomePath) {
 }
 function Build-Config([string]$Old, $Config, [string]$CatalogPath, [string]$Key, [string]$KeyEnvironment) {
     Assert-SimpleToml $Old
+    $default = @($Config.models | Where-Object { $_.id -ceq $Config.default_model })[0]
     $root = $true
     $owned = $false
     $lines = [Collections.Generic.List[string]]::new()
@@ -179,10 +185,11 @@ function Build-Config([string]$Old, $Config, [string]$CatalogPath, [string]$Key,
             }
         }
         if ($owned) { continue }
-        if ($root -and $line -match '^\s*(?:model|model_provider|model_reasoning_effort|model_catalog_json|profile)\s*=') { continue }
+        if ($root -and $line -match '^\s*(?:model|model_provider|model_catalog_json|profile)\s*=') { continue }
+        # Inherit leaves a user's existing effort (and its comment) intact.
+        if ($root -and $default.default_reasoning -and $line -match '^\s*model_reasoning_effort\s*=') { continue }
         $lines.Add($line)
     }
-    $default = @($Config.models | Where-Object { $_.id -ceq $Config.default_model })[0]
     $head = 'model = ' + (ConvertTo-Json -InputObject $Config.default_model -Compress) + "`nmodel_provider = `"cliproxy_portal`"`n"
     if ($default.default_reasoning) { $head += 'model_reasoning_effort = ' + (ConvertTo-Json -InputObject $default.default_reasoning -Compress) + "`n" }
     $head += 'model_catalog_json = ' + (ConvertTo-Json -InputObject $CatalogPath -Compress) + "`n"
@@ -233,8 +240,10 @@ function Assert-Catalog($Catalog, [int]$ExpectedCount) {
                 throw ('模型 ' + $id + ' 的思考档位格式无效，未修改文件。')
             }
         }
-        if ($effort -and @($levels | Where-Object { (Get-Field $_ 'effort' '') -ceq $effort }).Count -eq 0) {
-            throw ('模型 ' + $id + ' 的默认思考强度不在档位列表中，未修改文件。')
+        # Native defaults can exceed the menu's gateway cap. Only explicit
+        # portal overrides must be in that menu (checked in Build-Catalog).
+        if ($null -ne $effort -and $effort -isnot [string]) {
+            throw ('模型 ' + $id + ' 的默认思考强度格式无效，未修改文件。')
         }
     }
 }
@@ -250,7 +259,6 @@ function Set-DeclaredReasoningLevels($Entry, $Declared) {
         if ($byEffort.ContainsKey($level)) { $all += $byEffort[$level] }
     }
     Set-Field $Entry 'supported_reasoning_levels' $all
-    Set-Field $Entry 'default_reasoning_level' $null
     $Entry.PSObject.Properties.Remove('portal_sync_original')
 }
 function Build-Catalog($Config, [string]$HomePath, [string]$OldToml) {
@@ -287,7 +295,7 @@ function Build-Catalog($Config, [string]$HomePath, [string]$OldToml) {
             # 500,000-token default; do not borrow another model's capabilities.
             $entry = [pscustomobject]@{
                 slug = $id; display_name = $id; description = $id
-                default_reasoning_level = $null; supported_reasoning_levels = @()
+                supported_reasoning_levels = @()
                 shell_type = 'shell_command'; visibility = 'list'; supported_in_api = $true
                 priority = 0; availability_nux = $null; upgrade = $null
                 model_messages = $null
@@ -323,12 +331,17 @@ function Build-Catalog($Config, [string]$HomePath, [string]$OldToml) {
         }
         $effort = [string]$model.default_reasoning
         if ($effort) {
-            Set-Field $entry 'default_reasoning_level' $effort
             $levels = @(Get-Field $entry 'supported_reasoning_levels' @())
             if (@($levels | Where-Object { (Get-Field $_ 'effort' '') -ceq $effort }).Count -eq 0) {
                 # A default is never used to shrink the capability list.
                 throw ('模型 ' + $id + ' 的上游声明未包含默认思考强度 ' + $effort + '，请刷新配置或调整默认值。')
             }
+            Set-Field $entry 'default_reasoning_level' $effort
+        } elseif (-not (Get-Field $entry 'default_reasoning_level')) {
+            # Older syncs cleared this field. Restore only the provider's
+            # original default, never infer an effort from the capped menu.
+            $native = Get-Field $model 'native_default_reasoning' ''
+            if ($native) { Set-Field $entry 'default_reasoning_level' $native }
         }
         $entries.Add($entry)
     }

@@ -25,10 +25,10 @@ func (k *Keys) PublishedClientModels(ctx context.Context) (domain.ClientModels, 
 	config.Version = domain.ClientModelsVersion
 	// Reuse the bounded, coalesced static catalog. A temporary management failure
 	// must not prevent fetching saved defaults or preserving native client data.
-	declared := map[string][]string{}
+	declared := map[string]ClientCatalogModel{}
 	if catalog, catalogErr := k.ClientModelCatalog(ctx); catalogErr == nil {
 		for _, model := range catalog {
-			declared[strings.ToLower(model.ID)] = model.SupportedReasoningLevels
+			declared[strings.ToLower(model.ID)] = model
 		}
 	}
 	var policy store.RelayPolicy
@@ -43,7 +43,7 @@ func (k *Keys) PublishedClientModels(ctx context.Context) (domain.ClientModels, 
 
 // Apply the selected backend's visibility and caps on a copy. A switch back to
 // CPA must preserve the administrator's stored defaults and all AGY models.
-func publishedModels(config domain.ClientModels, declared map[string][]string, policy store.RelayPolicy) (domain.ClientModels, error) {
+func publishedModels(config domain.ClientModels, declared map[string]ClientCatalogModel, policy store.RelayPolicy) (domain.ClientModels, error) {
 	models := make([]domain.ClientModel, 0, len(config.Models))
 	defaultVisible := false
 	for _, m := range config.Models {
@@ -52,7 +52,12 @@ func publishedModels(config domain.ClientModels, declared map[string][]string, p
 			continue
 		}
 		m.ReasoningLevels = nil
-		m.SupportedReasoningLevels = cappedReasoningLevels(declared[strings.ToLower(m.ID)], cap)
+		meta := declared[strings.ToLower(m.ID)]
+		m.SupportedReasoningLevels = cappedReasoningLevels(meta.SupportedReasoningLevels, cap)
+		m.NativeDefaultReasoning = ""
+		if m.DefaultReasoning == "" {
+			m.NativeDefaultReasoning = meta.NativeDefaultReasoning
+		}
 		if cap != "" && m.DefaultReasoning != "" && !WithinReasoningCap(m.DefaultReasoning, cap) {
 			m.DefaultReasoning = cap
 			if levels := m.SupportedReasoningLevels; len(levels) > 0 && !containsFold(levels, cap) {

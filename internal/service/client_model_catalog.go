@@ -16,6 +16,7 @@ import (
 type ClientCatalogModel struct {
 	ID                       string
 	SupportedReasoningLevels []string
+	NativeDefaultReasoning   string
 }
 
 func cloneClientCatalog(models []ClientCatalogModel) []ClientCatalogModel {
