@@ -159,6 +159,9 @@ func TestSingleBackendKeyLifecycle(t *testing.T) {
 				t.Fatal("sync should require both backends")
 			}
 			k = open()
+			if n := k.SyncablePendingKeyCount(ctx); n != 0 {
+				t.Fatalf("single backend advertised %d pending changes", n)
+			}
 			if err := k.Reconcile(ctx); err != nil || k.LastReconcileStatus().Difference == "" {
 				t.Fatal("did not reconcile available backend", err)
 			}
@@ -169,6 +172,9 @@ func TestSingleBackendKeyLifecycle(t *testing.T) {
 				t.Fatal("switched to stale backend")
 			}
 			c.offline, r.offline = false, false
+			if n := k.SyncablePendingKeyCount(ctx); n != 2 {
+				t.Fatalf("after recovery got %d pending changes, want 2", n)
+			}
 			if err := k.Reconcile(ctx); err != nil || k.LastReconcileStatus().Difference == "" {
 				t.Fatal("pending sync should be reported without retrying", err)
 			}
@@ -204,6 +210,9 @@ func TestSingleBackendKeyLifecycle(t *testing.T) {
 			}
 			if keys, err := st.PendingKeys(ctx); err != nil || len(keys) != 0 {
 				t.Fatal("pending after sync", err)
+			}
+			if n := k.SyncablePendingKeyCount(ctx); n != 0 {
+				t.Fatalf("after sync advertised %d pending changes", n)
 			}
 			c.offline, r.offline = true, true
 			if pending, err := k.Revoke(ctx, user); !pending || err == nil {

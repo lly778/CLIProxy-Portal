@@ -19,16 +19,12 @@ func (s *Server) loadRelay(r *http.Request, v *webui.AdminUpstreamsView) {
 	v.Relay = p
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
-	if s.Store != nil {
-		if keys, err := s.Store.PendingKeys(ctx); err == nil {
-			p.PendingKeys = len(keys)
-		}
-	}
 	accounts, e := s.Keys.RelayAccounts(ctx)
 	if e != nil {
 		p.Error += " 无法读取 CPR 账号。" + e.Error()
 		return
 	}
+	p.PendingKeys = s.Keys.SyncablePendingKeyCount(ctx)
 	for _, a := range accounts {
 		if a.Enabled {
 			p.EnabledCount++

@@ -194,6 +194,25 @@ func (k *Keys) syncPendingKey(ctx context.Context, b keyBackends, key store.Pend
 	return k.Store.BindRelayKey(ctx, row.ID, key.Hash)
 }
 
+// SyncablePendingKeyCount only advertises work the administrator can run now.
+// An offline backend must not block the panel or consume the pending changes.
+func (k *Keys) SyncablePendingKeyCount(ctx context.Context) int {
+	if k.Store == nil || k.CPAMP == nil || k.Relay == nil {
+		return 0
+	}
+	keys, err := k.Store.PendingKeys(ctx)
+	if err != nil || len(keys) == 0 {
+		return 0
+	}
+	probe, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	b, err := k.keyBackends(probe)
+	if err != nil || !b.cpa || !b.cpr {
+		return 0
+	}
+	return len(keys)
+}
+
 func (k *Keys) SyncRelay(ctx context.Context) error {
 	k.routeMu.Lock()
 	defer k.routeMu.Unlock()
